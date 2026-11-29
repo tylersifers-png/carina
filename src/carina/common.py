@@ -101,9 +101,17 @@ def folder(root, bundle, base):
     return path
 
 
-def fetch(url, agent, *, max_body=MAX_BODY):
+def fetch(
+    url,
+    agent,
+    *,
+    max_body=MAX_BODY,
+    attempt_authorizer=None,
+    attempt_recorder=None,
+):
     attempts = []
     for attempt in range(3):
+        authorization = attempt_authorizer(url) if attempt_authorizer else None
         started = now()
         try:
             with requests.get(
@@ -127,8 +135,11 @@ def fetch(url, agent, *, max_body=MAX_BODY):
                     "sha256": digest(raw),
                     "etag": response.headers.get("ETag"),
                     "last_modified": response.headers.get("Last-Modified"),
+                    "content_type": response.headers.get("Content-Type"),
                 }
                 attempts.append(receipt)
+                if attempt_recorder:
+                    attempt_recorder(authorization, "HTTP_RESPONSE", receipt)
                 if response.status_code == 200:
                     return bytes(raw), attempts
                 if response.status_code not in {429, 500, 502, 503, 504}:
@@ -153,13 +164,14 @@ def fetch(url, agent, *, max_body=MAX_BODY):
                 if delay > 30:
                     break  # Defer to a later run rather than shorten SEC's requested wait.
         except requests.RequestException as exc:
-            attempts.append(
-                {
-                    "requested_at": started,
-                    "retrieved_at": now(),
-                    "error_type": type(exc).__name__,
-                }
-            )
+            receipt = {
+                "requested_at": started,
+                "retrieved_at": now(),
+                "error_type": type(exc).__name__,
+            }
+            attempts.append(receipt)
+            if attempt_recorder:
+                attempt_recorder(authorization, "REQUEST_ERROR", receipt)
             delay = 2 ** (attempt + 1)
         if attempt < 2:
             time.sleep(max(1, delay))

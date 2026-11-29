@@ -67,6 +67,35 @@ def test_transient_response_retries_same_url_and_identity(monkeypatch):
     assert waits == [1]
 
 
+def test_each_retry_is_authorized_and_recorded_before_the_outbound_attempt(monkeypatch):
+    statuses = iter([503, 200])
+    events = []
+
+    def authorize(url):
+        events.append(("authorize", url))
+        return f"attempt-{len([item for item in events if item[0] == 'authorize'])}"
+
+    def get(url, **kwargs):
+        events.append(("request", url))
+        return Response(next(statuses), {"Retry-After": "1"})
+
+    def record(attempt_id, outcome, receipt):
+        events.append(("record", attempt_id, outcome, receipt["http_status"]))
+
+    monkeypatch.setattr(common.requests, "get", get)
+    monkeypatch.setattr(common.time, "sleep", lambda _: None)
+    raw, attempts = common.fetch(
+        URL, "Project", attempt_authorizer=authorize, attempt_recorder=record
+    )
+    assert raw == b"{}" and len(attempts) == 2
+    assert events == [
+        ("authorize", URL), ("request", URL),
+        ("record", "attempt-1", "HTTP_RESPONSE", 503),
+        ("authorize", URL), ("request", URL),
+        ("record", "attempt-2", "HTTP_RESPONSE", 200),
+    ]
+
+
 def validate(content):
     if content.get("schema") != "test-capture":
         raise ValueError("Unexpected capture schema")

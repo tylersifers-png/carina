@@ -1,3 +1,3 @@
 """Carina: data ingestion up to a staged parquet dataset. It stores no data."""
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"

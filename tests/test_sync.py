@@ -33,7 +33,9 @@ def find_id(drive, name):
 
 def test_empty_and_one_sided_states(local, tmp_path):
     root, _ = local
-    assert staged_sync.status(sync_for(tmp_path / "nothing", MutableDrive()))["relation"] == "both_empty"
+    empty = sync_for(tmp_path / "nothing", MutableDrive())
+    assert staged_sync.status(empty)["relation"] == "both_empty"
+    assert staged_sync.pull(empty)["relation"] == "both_empty"
     assert staged_sync.status(sync_for(root, MutableDrive()))["relation"] == "remote_empty"
 
 
