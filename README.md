@@ -7,12 +7,21 @@ the decisions.
 
 ## Status
 
-Version 0.3.0 maintains two datasets:
+Version 0.4.0 maintains three datasets:
 
 - **company**: daily market bars from Yahoo Finance for selected companies and
   benchmarks, and selected SEC companyfacts;
+- **SEC source archive**: complete, immutable issuer-level Company Facts and
+  submissions responses, including referenced historical submission indexes; and
 - **macro**: FRED series (with a Federal Reserve download fallback), FINRA margin
   statistics and the Treasury par yield curve, with every revision kept.
+
+The [SEC source archive](docs/SEC_SOURCE_ARCHIVE.md) is independent of the
+curated company tables: it preserves complete responses for reproducible future
+extraction while the existing company dataset continues to expose selected,
+validated metrics. The bounded [original-filing archive](docs/SEC_FILING_ARCHIVE.md)
+extends that raw layer with accession indexes, complete submissions, primary
+financial documents, filing XBRL components, and explicit dependency coverage.
 
 Version 0.3.0 adds a resumable SEC financial refresh intended for a machine
 that can reach `data.sec.gov`. The workflow in `.github/workflows/refresh.yml` refreshes
@@ -37,7 +46,7 @@ Every command reads two directories, set by flags or environment variables:
 
 | Flag | Variable | Holds |
 | --- | --- | --- |
-| `--data` | `CARINA_DATA` | `staged/company/`, `staged/macro/`, `runs/` (work in progress, deleted on promotion), `receipts/` |
+| `--data` | `CARINA_DATA` | `staged/company/`, `staged/macro/`, `staged/sec-source/`, `runs/`, `receipts/` |
 | `--decisions` | `CARINA_DECISIONS` | `collection.json`, `thresholds.json`, `reviews.json` |
 
 The decision files:
@@ -52,6 +61,14 @@ The decision files:
 carina --data DIR --decisions DIR refresh market   # stops for review with exit status 2
 carina --data DIR --decisions DIR refresh sec      # scans submissions, fetches facts only when needed
 carina --data DIR --decisions DIR macro refresh
+carina --data DIR --decisions DIR sec-source plan --run-id ID --issuer-plan PLAN.json
+carina --data DIR --decisions DIR sec-source capture --run-id ID
+carina --data DIR --decisions DIR sec-source build --run-id ID
+carina --data DIR --decisions DIR sec-filings plan --run-id ID --filing-plan PLAN.json
+carina --data DIR --decisions DIR sec-filings capture --run-id ID
+carina --data DIR --decisions DIR sec-filings build --run-id ID
+carina sec-taxonomy propose STAGE2_CANDIDATE proposal.json
+carina sec-normalize build STAGE2_CANDIDATE OUTPUT
 carina --data DIR verify
 carina sync push company --drive-root-id ID        # fast-forward only
 carina export staged/macro --out DIR --limit 1000  # parquet to CSV for scratch analysis
@@ -85,6 +102,10 @@ receipts.
 | --- | --- |
 | `dataset` | Company dataset format: Hive-partitioned parquet, a manifest with per-file hashes and lineage, verified promotion |
 | `refresh`, `sec_refresh` | Resumable market and SEC refreshes: plan, collect, inspect, build, verify, promote |
+| `sec_source` | Complete issuer-level SEC source preservation, historical submissions discovery, content-addressed objects and capture vintages |
+| `sec_filings` | Bounded original-filing, XBRL-component and dependency preservation with offline source validation |
+| `sec_taxonomy` | Plans and verifies immutable version-specific XBRL taxonomy dependencies without making collection decisions |
+| `financial_normalization` | Offline issuer-level filing fact and statement normalization with reporting-version and availability evidence |
 | `store`, `updates` | Capture, build and verify; selective expansion |
 | `fundamentals`, `registry`, `profiles` | SEC fact normalization, company identity, accounting profiles |
 | `quality`, `market_quality`, `audit` | Evidence-bound quality flags and audits |

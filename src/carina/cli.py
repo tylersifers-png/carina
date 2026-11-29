@@ -4,10 +4,14 @@
 
 Commands:
     refresh market|sec ...  refresh market data or SEC financial facts
+    sec-source ...          preserve complete SEC issuer source responses
+    sec-filings ...         preserve bounded original financial filings
+    sec-taxonomy ...        plan and verify XBRL taxonomy dependencies
+    sec-normalize ...       build and query offline filing-level financial facts
     collect | build | verify  capture SEC facts and new companies, build, verify
     macro refresh|verify    refresh macro series and record their revisions
     audit financial|market  audit a verified dataset
-    sync status|pull|push company|macro
+    sync status|pull|push company|macro|sec-source
                             fast-forward-only Drive sync of a staged dataset
     drive download|upload   non-destructive Drive sync of explicit paths
     export SOURCE... --out DIR
@@ -77,6 +81,30 @@ def _export(argv):
     return export.main(argv)
 
 
+def _sec_source(argv):
+    from carina import sec_source
+
+    return sec_source.main(argv)
+
+
+def _sec_filings(argv):
+    from carina import sec_filings
+
+    return sec_filings.main(argv)
+
+
+def _sec_taxonomy(argv):
+    from carina import sec_taxonomy
+
+    return sec_taxonomy.main(argv)
+
+
+def _sec_normalize(argv):
+    from carina import financial_normalization
+
+    return financial_normalization.main(argv)
+
+
 COMMANDS = {
     "refresh": _refresh,
     "collect": _store("collect"),
@@ -87,6 +115,10 @@ COMMANDS = {
     "sync": _sync,
     "drive": _drive,
     "export": _export,
+    "sec-source": _sec_source,
+    "sec-filings": _sec_filings,
+    "sec-taxonomy": _sec_taxonomy,
+    "sec-normalize": _sec_normalize,
 }
 
 
