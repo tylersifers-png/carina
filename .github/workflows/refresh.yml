@@ -1,13 +1,11 @@
 name: Refresh
 
-# Macro series every weekday evening; market bars on Friday evening. Both run at
-# 04:00 UTC: 10:00 PM US Central standard time (11:00 PM daylight time) on the
-# previous day. The staged datasets are pushed back to Drive. SEC financial
-# refreshes are not run here (SEC has rejected requests from GitHub-hosted runners).
+# Backup and alternative path, run by hand. The primary refresh is scheduled on the
+# operator's own machine (weekday evenings for macro series, Friday evening for market
+# bars); this workflow has no schedule so the two never write the same datasets at once.
+# Run it when that machine is unavailable. The staged datasets are pushed back to Drive.
+# SEC financial refreshes are not run here (SEC has rejected requests from GitHub-hosted runners).
 on:
-  schedule:
-    - cron: "0 4 * * 2-5" # Monday to Thursday evenings: macro
-    - cron: "0 4 * * 6" # Friday evening: macro and market
   workflow_dispatch:
     inputs:
       market:
@@ -34,7 +32,7 @@ jobs:
       GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
       GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
       GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
-      MARKET: ${{ (github.event_name == 'workflow_dispatch' && inputs.market) || github.event.schedule == '0 4 * * 6' }}
+      MARKET: ${{ inputs.market }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 

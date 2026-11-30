@@ -24,10 +24,10 @@ extends that raw layer with accession indexes, complete submissions, primary
 financial documents, filing XBRL components, and explicit dependency coverage.
 
 Version 0.3.0 adds a resumable SEC financial refresh intended for a machine
-that can reach `data.sec.gov`. The workflow in `.github/workflows/refresh.yml` refreshes
-the macro series every weekday evening and the market bars on Friday evening (04:00
-UTC the next day), then pushes the datasets to Drive. Hosted workflows do not
-refresh SEC financial facts.
+that can reach `data.sec.gov`. The manually started workflow in `.github/workflows/refresh.yml`
+is a backup that refreshes the macro series and, optionally, the market bars, then pushes
+the datasets to Drive; it has no schedule, so it never overlaps a scheduled local refresh.
+Hosted workflows do not refresh SEC financial facts.
 
 Planned next:
 
