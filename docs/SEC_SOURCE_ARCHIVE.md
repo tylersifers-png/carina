@@ -66,6 +66,23 @@ carina sync status|pull|push sec-source
 The archive and curated company dataset have independent manifests and sync
 heads. Promoting the company dataset cannot delete the only archived raw copy.
 
+## Shared-object-store migration candidate
+
+`carina.object_store.SharedObjectStore` is the generic storage primitive for a
+future migration from run-local object copies to one caller-owned store. It keys
+the canonical path only by the SHA-256 of exact uncompressed bytes, writes
+deterministic gzip through an atomic replacement while holding a process-safe
+store lock, verifies existing bytes before reuse, and rejects symbolic links.
+Legacy gzip objects can be imported only when their decompressed bytes match the
+expected hash. Imports are ordinary copies: the module creates neither hard
+links nor symbolic links and never removes the legacy source.
+
+The primitive intentionally does not choose a data root, rewrite a manifest, or
+change receipt and vintage records. Existing archives retain their current
+layout and verification behavior until the caller separately authorizes a
+migration, validates a resolver against all accepted manifests, and authorizes
+cutover. Installing Carina therefore creates no store and performs no migration.
+
 ## Point-in-time boundary
 
 A retrieval timestamp proves when Carina obtained a response. It does not prove
