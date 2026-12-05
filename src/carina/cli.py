@@ -14,6 +14,7 @@ Commands:
     macro refresh|verify    refresh macro series and record their revisions
     index refresh|verify|import-company
                             refresh the benchmark bars, a dataset apart from the companies
+    alpaca capture|verify   capture Alpaca daily bars and corporate actions as a reference dataset
     audit financial|market  audit a verified dataset
     export SOURCE... --out DIR
                             write parquet files or datasets as CSV for scratch analysis
@@ -59,6 +60,12 @@ def _index(argv):
     from carina import index
 
     return index.main(argv)
+
+
+def _alpaca(argv):
+    from carina import alpaca
+
+    return alpaca.main(argv)
 
 
 def _audit(argv):
@@ -113,6 +120,7 @@ COMMANDS = {
     "verify": _store("verify"),
     "macro": _macro,
     "index": _index,
+    "alpaca": _alpaca,
     "audit": _audit,
     "export": _export,
     "sec-source": _sec_source,
