@@ -135,9 +135,22 @@ def _normalize_plan(path: Path) -> tuple[dict[str, Any], str]:
         "source_plan_sha256": sec.digest(raw),
     }
     if "collection_task" in plan:
+        ciks = [item["cik"] for item in issuers]
+        if "collection_scope_ciks" in plan:
+            allowed = plan["collection_scope_ciks"]
+            if (
+                plan.get("shared_objects") is not True
+                or not isinstance(allowed, list) or not allowed
+                or any(not isinstance(cik, str) or not CIK.fullmatch(cik) for cik in allowed)
+                or len(allowed) != len(set(allowed))
+                or not set(ciks).issubset(allowed)
+            ):
+                raise SecSourceError("Issuer batch is outside the approved shared collection scope")
+            ciks = sorted(allowed)
+            normalized["collection_scope_ciks"] = ciks
         scope = sec.digest(sec.encoded({
             "workflow": "sec-source",
-            "ciks": [item["cik"] for item in issuers],
+            "ciks": ciks,
         }))
         normalized["collection_task"] = request_budget.normalize_task(
             plan["collection_task"], scope
@@ -317,11 +330,14 @@ def _record_capture(
         digest = sec.digest(raw)
         path = shared.path(digest)
         size = path.stat().st_size if path.exists() else len(gzip.compress(raw, compresslevel=6, mtime=0))
-        reserved = state.setdefault("object_reservations", {})
-        if sum(reserved.values()) + (size if digest not in reserved else 0) > task["storage_limit_bytes"]:
-            raise SecSourceError("SEC source task compressed storage limit exceeded")
-        reserved[digest] = size
-        _replace(_state_path(root, run_id), state)
+        if "collection_scope_ciks" in state["plan"]:
+            request_budget.reserve_object(root, task["task_id"], digest, size)
+        else:
+            reserved = state.setdefault("object_reservations", {})
+            if sum(reserved.values()) + (size if digest not in reserved else 0) > task["storage_limit_bytes"]:
+                raise SecSourceError("SEC source task compressed storage limit exceeded")
+            reserved[digest] = size
+            _replace(_state_path(root, run_id), state)
         reference = shared.put(raw)
         if reference.compressed_bytes != size:
             raise SecSourceError("Shared compressed size differs from its reservation")
@@ -384,13 +400,15 @@ def capture(root: Path, run_id: str, *, fetch=None, limiter=None) -> dict[str, A
         return _capture(root, run_id, state, fetch=fetch, limiter=limiter)
     # One run owns the retained-byte budget. Serialize resumes and reject
     # alternate run IDs under the same approval before any network request.
-    if run_id != task["task_id"]:
+    if run_id != task["task_id"] and "collection_scope_ciks" not in state["plan"]:
         raise SecSourceError("Budgeted SEC source run ID must match its task ID")
     lock_path = store.path_for(root, f"{RUNS}/{run_id}/capture.lock")
     with lock_path.open("ab") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         state = load(root, run_id)
         request_budget.register(root, task)
+        if state.get("completed_budget_audit") is not None:
+            return state
         return _capture(root, run_id, state, fetch=fetch, limiter=limiter)
 
 
@@ -480,6 +498,11 @@ def _capture(root, run_id, state, *, fetch, limiter):
                     ),
                 }
         state["errors"].clear()
+        if task and "collection_scope_ciks" in state["plan"]:
+            state["completed_budget_audit"] = {
+                **request_budget.audit(root, task["task_id"]),
+                "compressed_bytes_reserved": request_budget.reserved_bytes(root, task["task_id"]),
+            }
         _replace(_state_path(root, run_id), state)
     except KeyboardInterrupt as exc:
         _replace(_state_path(root, run_id), state)
@@ -749,7 +772,7 @@ def build(root: Path, run_id: str, *, output: Path | None = None) -> Path:
     (destination / "coverage.json").write_bytes(sec.encoded(coverage))
     (destination / "issuer_plan.json").write_bytes(sec.encoded(state["plan"]))
     if task := state["plan"].get("collection_task"):
-        budget = request_budget.audit(root, task["task_id"])
+        budget = state.get("completed_budget_audit") or request_budget.audit(root, task["task_id"])
         if budget["attempts_consumed"] > task["request_limit"]:
             raise SecSourceError("SEC source request budget exceeded")
         (destination / "budget_audit.json").write_bytes(sec.encoded(budget))

@@ -318,6 +318,53 @@ def test_submissions_first_detects_amendments_and_periodic_refresh():
     assert overdue["reasons"] == ["PERIODIC_RECONCILIATION_DUE"]
 
 
+def test_disjoint_batches_share_request_and_payload_limits(tmp_path):
+    root = tmp_path / "data"
+    other_cik = "0000789019"
+    cohorts = [CIK, other_cik]
+    scope = sec.digest(sec.encoded({"workflow": "sec-source", "ciks": cohorts}))
+    task = {
+        "schema": request_budget.TASK_SCHEMA, "task_id": "shared-approval",
+        "scope_sha256": scope, "request_limit": 3, "storage_limit_bytes": 4096,
+        "decision_id": "aggregate", "decision_sha256": "e" * 64,
+        "approved_at": "2026-11-25T12:00:00+00:00",
+    }
+    calls = []
+    fixture = _provider(calls)
+
+    def fetch(url, agent, *, max_body, attempt_authorizer, attempt_recorder):
+        attempt = attempt_authorizer(url)
+        raw, receipts = fixture(url, agent, max_body=max_body)
+        attempt_recorder(attempt, "HTTP_RESPONSE", receipts[-1])
+        return raw, receipts
+
+    for number, cik in enumerate(cohorts):
+        path = _plan(tmp_path / f"plan-{number}.json")
+        plan = json.loads(path.read_bytes())
+        plan.update(collection_task=task, shared_objects=True, collection_scope_ciks=cohorts)
+        plan["issuers"][0].update(cik=cik, issuer_id=f"sec:{cik}")
+        path.write_bytes(sec.encoded(plan))
+        run = f"batch-{number}"
+        sec_source.initialize(root, run, path)
+        result = sec_source.capture(root, run, fetch=fetch, limiter=NoWait())
+        if number == 0:
+            assert not result["errors"]
+            first_candidate = sec_source.build(root, run)
+            first_manifest = (first_candidate / "manifest.json").read_bytes()
+        else:
+            assert next(iter(result["errors"].values()))["type"] == "BudgetExhausted"
+
+    assert len(calls) == 3
+    assert request_budget.audit(root, "shared-approval")["attempts_consumed"] == 3
+    used = request_budget.reserved_bytes(root, "shared-approval")
+    assert 0 < used < 4096
+    with pytest.raises(request_budget.BudgetError, match="storage limit"):
+        request_budget.reserve_object(root, "shared-approval", "f" * 64, 4097 - used)
+    assert request_budget.reserved_bytes(root, "shared-approval") == used
+    replay = sec_source.build(root, "batch-0", output=tmp_path / "replay")
+    assert (replay / "manifest.json").read_bytes() == first_manifest
+
+
 def test_capture_failure_is_visible_and_blocks_build(tmp_path):
     root = tmp_path / "data"
     plan = _plan(tmp_path / "plan.json")

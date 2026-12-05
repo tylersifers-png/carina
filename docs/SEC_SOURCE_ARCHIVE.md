@@ -117,6 +117,16 @@ financial filing metadata, changed index bytes, or the reconciliation interval
 trigger a refresh. Candidate manifests retain the baseline lineage and original
 retrievals. Reuse decisions reference prior receipt IDs.
 
+For an approval covering multiple batches, supply the same
+`collection_scope_ciks` allowlist and `collection_task` in each batch plan.
+The scope hash binds the entire sorted allowlist and each run's eligible CIKs
+must be a subset. Run IDs identify individual batches. Keep all batches in
+the same data root so the SQLite ledger charges every request and reserves
+compressed bytes before publishing a new object. Identical objects reserve
+space once per task. An interrupted write keeps its reservation, and a
+completed run freezes its budget audit so a later batch cannot change its
+candidate on replay.
+
 ## Point-in-time boundary
 
 A retrieval timestamp proves when Carina obtained a response. It does not prove

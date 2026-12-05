@@ -87,6 +87,12 @@ def _connect(root: Path) -> sqlite3.Connection:
           outcome_at TEXT,
           receipt_json TEXT
         );
+        CREATE TABLE IF NOT EXISTS object_reservations (
+          task_id TEXT NOT NULL,
+          source_sha256 TEXT NOT NULL,
+          compressed_bytes INTEGER NOT NULL,
+          PRIMARY KEY (task_id, source_sha256)
+        );
         """
     )
     return connection
@@ -229,6 +235,51 @@ def record_outcome(root: Path, attempt_id: str, outcome: str, receipt: dict | No
             ).rowcount
             if changed != 1:
                 raise BudgetError("Unknown or finalized request attempt")
+    finally:
+        connection.close()
+
+
+def reserve_object(root: Path, task_id: str, digest: str, compressed_bytes: int) -> None:
+    """Reserve storage before publishing an object. Interrupted writes keep the reservation."""
+    sec.identity(digest)
+    if type(compressed_bytes) is not int or compressed_bytes < 1:
+        raise BudgetError("Invalid compressed object size")
+    connection = _connect(root)
+    try:
+        with _transaction(connection):
+            limit = connection.execute(
+                "SELECT storage_limit_bytes FROM tasks WHERE task_id = ?", (task_id,)
+            ).fetchone()
+            if limit is None:
+                raise BudgetError("Unknown collection task")
+            existing = connection.execute(
+                "SELECT compressed_bytes FROM object_reservations WHERE task_id = ? AND source_sha256 = ?",
+                (task_id, digest),
+            ).fetchone()
+            if existing is not None:
+                if existing[0] != compressed_bytes:
+                    raise BudgetError("Conflicting compressed object reservation")
+                return
+            used = connection.execute(
+                "SELECT COALESCE(SUM(compressed_bytes), 0) FROM object_reservations WHERE task_id = ?",
+                (task_id,),
+            ).fetchone()[0]
+            if used + compressed_bytes > limit[0]:
+                raise BudgetError("SEC source task compressed storage limit exceeded")
+            connection.execute(
+                "INSERT INTO object_reservations VALUES (?, ?, ?)", (task_id, digest, compressed_bytes)
+            )
+    finally:
+        connection.close()
+
+
+def reserved_bytes(root: Path, task_id: str) -> int:
+    connection = _connect(root)
+    try:
+        return connection.execute(
+            "SELECT COALESCE(SUM(compressed_bytes), 0) FROM object_reservations WHERE task_id = ?",
+            (task_id,),
+        ).fetchone()[0]
     finally:
         connection.close()
 
