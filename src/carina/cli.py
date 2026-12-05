@@ -8,12 +8,14 @@ Commands:
     sec-filings ...         preserve bounded original financial filings
     sec-taxonomy ...        plan and verify XBRL taxonomy dependencies
     sec-normalize ...       build and query offline filing-level financial facts
+    index-membership capture|verify
+                            capture and verify official index announcements (evidence only)
     collect | build | verify  capture SEC facts and new companies, build, verify
     macro refresh|verify    refresh macro series and record their revisions
     index refresh|verify|import-company
                             refresh the benchmark bars, a dataset apart from the companies
     audit financial|market  audit a verified dataset
-    sync status|pull|push company|macro|index|sec-source
+    sync status|pull|push company|macro|index|index-membership-evidence|sec-source
                             fast-forward-only Drive sync of a staged dataset
     drive download|upload   non-destructive Drive sync of explicit paths
     export SOURCE... --out DIR
@@ -113,6 +115,12 @@ def _sec_normalize(argv):
     return financial_normalization.main(argv)
 
 
+def _index_membership(argv):
+    from carina import index_membership
+
+    return index_membership.main(argv)
+
+
 COMMANDS = {
     "refresh": _refresh,
     "collect": _store("collect"),
@@ -128,6 +136,7 @@ COMMANDS = {
     "sec-filings": _sec_filings,
     "sec-taxonomy": _sec_taxonomy,
     "sec-normalize": _sec_normalize,
+    "index-membership": _index_membership,
 }
 
 
