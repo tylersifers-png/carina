@@ -43,6 +43,16 @@ deletion occurs merely by installing this version.
 Version 0.3.0 adds a resumable SEC financial refresh intended for a machine
 that can reach `data.sec.gov`.
 
+Version 0.10.0 adds `carina crosscheck alpaca`: a JSON report of where the staged
+Yahoo bars, splits and dividends differ from the Alpaca reference beyond the
+tolerances in `thresholds.json` (`cross_source`). It reads the datasets in place and
+changes nothing. Session coverage, Close, total return, splits and dividends are
+`review` findings; Open, High, Low and Volume are `report` findings. Prices are
+compared after Yahoo's own split adjustments, and total return over Yahoo's own
+dividends, so a split or dividend the sources disagree on is reported once, as a
+split or dividend finding. Alpaca keys corporate actions by the ticker in use at the
+time, so a renamed symbol's actions are compared only from its rename.
+
 Version 0.9.0 adds the Alpaca reference dataset (`carina alpaca`). The first
 capture backfills from the configured session; later ones fetch a few sessions of
 overlap, so a provider revision is recorded, and corporate actions in a window of
@@ -86,7 +96,9 @@ The decision files:
   `corporate_action_types`). A company without the flag is
   refreshed, as before; `false` keeps its history but stops extending its market
   series.
-- `thresholds.json`: limits for the `financial` and `market` checks.
+- `thresholds.json`: limits for the `financial` and `market` checks, and the
+  `cross_source` tolerances (`close_relative`, `close_absolute`, `total_return`,
+  `price_relative`, `volume_relative`, `dividend_relative`, `dividend_absolute`).
 - `reviews.json`: `fact_quarantines`, `financial_acknowledgements`,
   `market_acknowledgements` and `market_events`.
 
@@ -103,6 +115,7 @@ carina --data DIR --decisions DIR index-membership capture --run-id scan-ID
 carina --data DIR index-membership verify
 carina --data DIR --decisions DIR alpaca capture   # needs APCA_API_KEY_ID and APCA_API_SECRET_KEY
 carina --data DIR alpaca verify
+carina --data DIR --decisions DIR crosscheck alpaca --out FILE   # report only; exit 0 whatever it finds
 carina --data DIR --decisions DIR sec-source plan --run-id ID --issuer-plan PLAN.json
 carina --data DIR --decisions DIR sec-source capture --run-id ID
 carina --data DIR --decisions DIR sec-source build --run-id ID

@@ -90,7 +90,7 @@ def collection() -> dict:
 
 
 def thresholds(kind: str) -> dict:
-    """The ``financial`` or ``market`` check limits."""
+    """The ``financial`` or ``market`` check limits, or the ``cross_source`` tolerances."""
     return dict(load("thresholds.json")[kind])
 
 
