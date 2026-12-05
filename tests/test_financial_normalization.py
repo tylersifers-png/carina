@@ -131,6 +131,7 @@ def test_dependency_proposal_is_exact_bounded_and_non_authorizing(tmp_path):
 
 
 def test_arelle_adapter_extracts_a_complete_offline_custom_fact(tmp_path):
+    pytest.importorskip("arelle", reason="needs the optional xbrl extra: uv pip install -e '.[dev,xbrl]'")
     candidate = normalization.build(
         _complete_xbrl_stage2(tmp_path / "stage2"), tmp_path / "normalized"
     )
