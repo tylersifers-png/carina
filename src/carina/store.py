@@ -9,7 +9,7 @@ import io
 from importlib.metadata import version
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import tempfile
 import time
@@ -106,9 +106,19 @@ def _generated_write_boundary(path: Path) -> Path:
     )
 
 
-def path_for(root, relative):
-    from carina.drive import normalize_relative_path
+def normalize_relative_path(value):
+    """Return a safe relative POSIX path: not absolute, not empty, no '.' or '..' parts."""
+    candidate = PurePosixPath(str(value).replace("\\", "/"))
+    if candidate.is_absolute():
+        raise ValueError(f"Absolute paths are not allowed: {value}")
+    if not candidate.parts or candidate == PurePosixPath("."):
+        raise ValueError("A non-empty relative path is required.")
+    if any(part in {"", ".", ".."} for part in candidate.parts):
+        raise ValueError(f"Unsafe relative path: {value}")
+    return candidate
 
+
+def path_for(root, relative):
     root = Path(root)
     rel = normalize_relative_path(relative)
     path = root.joinpath(*rel.parts)

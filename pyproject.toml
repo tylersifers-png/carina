@@ -1,6 +1,6 @@
 [project]
 name = "carina"
-version = "0.7.0"
+version = "0.8.0"
 description = "Data ingestion up to a staged parquet dataset: capture, normalization, validation, quality flags, staging and promotion."
 requires-python = ">=3.12"
 dependencies = [
@@ -12,8 +12,6 @@ dependencies = [
     "lxml>=5.2",
     "exchange-calendars>=4.5",
     "yfinance==1.7.0",
-    "google-api-python-client>=2.0",
-    "google-auth>=2.0",
 ]
 
 [project.optional-dependencies]
