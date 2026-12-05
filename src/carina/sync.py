@@ -141,6 +141,7 @@ DATASETS = {
     "company": "staged/company",
     "macro": "staged/macro",
     "index": "staged/index",
+    "index-membership-evidence": "staged/index-membership-evidence",
     "sec-source": "staged/sec-source",
 }
 

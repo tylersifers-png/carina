@@ -86,6 +86,24 @@ def test_the_change_counts_separate_raw_revisions(tmp_path, decisions, capsys):
     assert changes["ETF"] == dict(added=1, revised=9, revised_raw=0)
 
 
+def test_adjusted_close_noise_is_not_a_revision(tmp_path, decisions, capsys):
+    index.refresh(tmp_path, through=THROUGH, as_of="2026-12-04", fetcher=fetcher({"^IDX": bars("^IDX"), "ETF": bars("ETF")}))
+    before = index.read(tmp_path)
+    capsys.readouterr()
+    # the provider's per-request recomputation: about one part in a million
+    index.refresh(tmp_path, through=THROUGH, as_of="2026-12-05", fetcher=fetcher({"^IDX": bars("^IDX"), "ETF": bars("ETF", adjust=1 + 1.3e-6)}))
+    line = next(l for l in capsys.readouterr().out.splitlines() if l.startswith("INDEX_CHANGES="))
+    assert json.loads(line.split("=", 1)[1])["ETF"] == dict(added=0, revised=0, revised_raw=0)
+    pd.testing.assert_frame_equal(index.read(tmp_path), before)  # the stored values stand
+    # a real adjustment (a dividend) is recorded, and the raw prices are still compared exactly
+    index.refresh(tmp_path, through=THROUGH, as_of="2026-12-06", fetcher=fetcher({"^IDX": bars("^IDX", base=100.0000001), "ETF": bars("ETF", adjust=0.997)}))
+    line = next(l for l in capsys.readouterr().out.splitlines() if l.startswith("INDEX_CHANGES="))
+    changes = json.loads(line.split("=", 1)[1])
+    sessions = len(index.sessions(START, THROUGH))
+    assert changes["ETF"]["revised"] == sessions and changes["ETF"]["revised_raw"] == 0
+    assert changes["^IDX"]["revised_raw"] == sessions
+
+
 def test_an_unchanged_refresh_adds_nothing(tmp_path, decisions):
     responses = {"^IDX": bars("^IDX"), "ETF": bars("ETF")}
     index.refresh(tmp_path, through=THROUGH, as_of="2026-12-04", fetcher=fetcher(responses))

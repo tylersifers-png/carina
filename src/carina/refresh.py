@@ -5,7 +5,12 @@ every series, builds a candidate offline, verifies it, and promotes it. It never
 touches Drive. Rerun the same command to resume after an interruption.
 
     carina refresh market [--run-id ID] [--through DATE] [--symbols A B ...] [--retry A B ...]
-        [--replace A B ...] [--yes]
+        [--exclude A B ...] [--replace A B ...] [--yes | --accept FILE] [--report]
+
+``--exclude`` drops companies from a run already in progress (the caller decides
+which). ``--accept FILE`` promotes replaced histories only when each one is the
+exact capture a reviewer approved, identified by its SHA-256; anything else stops.
+``--report`` prints the run's review as JSON without fetching or changing it.
 
 The data directory comes from ``carina --data`` or ``CARINA_DATA``.
 
@@ -25,11 +30,12 @@ import os
 import shutil
 import time
 
-from carina import common as sec, store, updates, dataset, settings
+from carina import common as sec, store, updates, dataset, settings, registry
 
 RUNS = store.RUNS
 RECEIPTS = store.RECEIPTS
 SCHEMA = "company-refresh-stage-1.0"
+ACCEPTANCE = "carina-refresh-acceptance-1.0"
 STOPPED = 2
 CHECKPOINT_EVERY = 25
 FIELDS = ("Open", "High", "Low", "Close", "Adj Close", "Volume", "Dividends", "Stock Splits")
@@ -101,9 +107,13 @@ def initialize(root, run_id, *, through=None, symbols=None):
     if current is None:
         raise ValueError("A refresh needs an existing verified staged dataset")
     cutoff = through or store.last_completed(datetime.fromisoformat(sec.now()))
-    chosen = list(symbols) if symbols else current[1]["companies"]
+    chosen = list(symbols) if symbols else registry.refresh_symbols()
     if set(chosen) - set(current[1]["companies"]):
-        raise ValueError("Refresh symbols must already be in the staged dataset")
+        missing = sorted(set(chosen) - set(current[1]["companies"]))
+        raise ValueError(
+            "Active refresh symbols must first be added to the staged dataset: "
+            + ", ".join(missing)
+        )
     req = updates.request(
         chosen,
         add_companies=False,
@@ -151,6 +161,70 @@ def replace(root, run_id, symbols):
     state.pop("review", None)
     save(root, run_id, state)
     return state
+
+
+def exclude(root, run_id, symbols):
+    """Drop companies from a run's plan, discarding their captures and errors.
+
+    Repeating an exclusion is a no-op, so a caller may pass the same list on every
+    resume. Benchmarks cannot be excluded.
+    """
+    state = load(root, run_id)
+    req = state["plan"]["request"]
+    done = set(state.get("excluded", []))
+    unknown = set(symbols) - set(req["companies"]) - done
+    if unknown:
+        raise ValueError("Excluded symbols outside this run's companies: " + ", ".join(sorted(unknown)))
+    dropped = set(symbols) & set(req["companies"])
+    if not dropped:
+        return state
+    kept = [s for s in req["companies"] if s not in dropped]
+    if not kept:
+        raise ValueError("A run must keep at least one company")
+    replacements = [s for s in req.get("market_refresh_symbols", []) if s not in dropped]
+    state["plan"]["request"] = updates.request(
+        **dict(
+            symbols=kept,
+            **{k: v for k, v in req.items() if k not in {"companies", "market_refresh_symbols"}},
+            market_refresh_symbols=replacements or None,
+        )
+    )
+    state["captures"] = {k: v for k, v in state["captures"].items() if v["symbol"] not in dropped}
+    for symbol in dropped:
+        state["errors"].pop(symbol, None)
+    state["excluded"] = sorted(done | dropped)
+    state.pop("review", None)
+    save(root, run_id, state)
+    return state
+
+
+def acceptance(path, run_id):
+    """Approved replacement captures (symbol -> SHA-256) from a reviewer's file."""
+    value = json.loads(Path(path).read_bytes())
+    approved = value.get("replacements") if isinstance(value, dict) else None
+    if (
+        value.get("schema") != ACCEPTANCE
+        or value.get("run_id") != run_id
+        or not isinstance(approved, dict)
+        or not all(isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v) for v in approved.values())
+    ):
+        raise ValueError("Invalid acceptance file for this run")
+    return approved
+
+
+def unaccepted(report, approved):
+    """Why the approved captures do not cover this run's replacements; empty when they do."""
+    replaced = {c["symbol"]: c for c in report["cases"] if c.get("replacement")}
+    problems = [
+        f"{symbol}: replacement capture {case.get('capture_sha256', '')[:12]} was not approved"
+        for symbol, case in sorted(replaced.items())
+        if approved.get(symbol) != case.get("capture_sha256")
+    ]
+    problems += [
+        f"{symbol}: approved replacement is not in this run"
+        for symbol in sorted(set(approved) - set(replaced))
+    ]
+    return problems
 
 
 def readiness(root, tasks, fetch):
@@ -249,6 +323,8 @@ def inspect(root, run_id, *, persist_review=True):
     for symbol, task in updates.operations(state["plan"])["market"].items():
         item = state["captures"].get(key(symbol, task))
         case = dict(symbol=symbol, status="READY", changes={}, boundary_date=task["start"])
+        if item is not None:
+            case["capture_sha256"] = sec.digest(item["wrapper_csv"].encode())
         try:
             if symbol in state["errors"] or item is None:
                 raise ValueError(state["errors"].get(symbol, {}).get("message", "Missing capture"))
@@ -461,15 +537,40 @@ def promote(root, run_id, candidate):
     return receipt
 
 
-def run(root, run_id=None, *, through=None, symbols=None, replace_symbols=(), retry=(), yes=False, fetch=None):
+def run(
+    root,
+    run_id=None,
+    *,
+    through=None,
+    symbols=None,
+    replace_symbols=(),
+    retry=(),
+    yes=False,
+    fetch=None,
+    exclude_symbols=(),
+    accept=None,
+    report_only=False,
+):
     """The whole refresh. Returns 0 when promoted or unchanged, STOPPED when it needs you."""
     root = Path(root).resolve()
     run_id = run_id or through or store.last_completed(datetime.fromisoformat(sec.now()))
+    if yes and accept:
+        raise ValueError("Use either --yes or --accept, not both")
     receipt_path = store.path_for(root, RECEIPTS + "/" + run_id + ".json")
     if receipt_path.exists():
         print(f"Run {run_id} was already promoted. Use --run-id to start another.")
         return 0
+    if report_only:
+        if not stage_file(root, run_id).exists():
+            raise ValueError(f"No refresh run {run_id} to report")
+        through_date = load(root, run_id)["plan"]["request"].get("market_through")
+        review = inspect(root, run_id, persist_review=False)
+        print(json.dumps(dict(run_id=run_id, market_through=through_date, **review), sort_keys=True))
+        return 0
+    approved = acceptance(accept, run_id) if accept else None
     state = initialize(root, run_id, through=through, symbols=symbols)
+    if exclude_symbols:
+        state = exclude(root, run_id, exclude_symbols)
     if replace_symbols:
         state = replace(root, run_id, replace_symbols)
     state = collect(root, run_id, fetch, retry=retry)
@@ -482,10 +583,14 @@ def run(root, run_id=None, *, through=None, symbols=None, replace_symbols=(), re
         return STOPPED
     report = inspect(root, run_id)
     replaced = [c for c in report["cases"] if c.get("replacement")]
-    needs_decision = report["status"] != "READY" or (replaced and not yes)
+    problems = unaccepted(report, approved) if approved is not None else []
+    accepted = yes or (approved is not None and not problems)
+    needs_decision = report["status"] != "READY" or (replaced and not accepted) or problems
     if needs_decision:
         print(f"Run {run_id}: {len(report['cases'])} series inspected, {len(exceptions(report))} need a decision.")
-        print(stop_message(run_id, report, replaced, yes))
+        print(stop_message(run_id, report, replaced, accepted))
+        if problems:
+            print("ACCEPTANCE_MISMATCH: " + "; ".join(problems))
         return STOPPED
     candidate = build(root, run_id)
     if candidate is None:
@@ -520,7 +625,13 @@ def main(argv=None):
     parser.add_argument("--symbols", nargs="+", help="Limit the refresh to these companies (benchmarks always included)")
     parser.add_argument("--retry", nargs="+", help="Refetch these series even if captured")
     parser.add_argument("--replace", nargs="+", help="Refetch the full history of these series")
-    parser.add_argument("--yes", action="store_true", help="Accept reviewed full-history replacements")
+    parser.add_argument("--exclude", nargs="+", help="Drop these companies from the run")
+    decision = parser.add_mutually_exclusive_group()
+    decision.add_argument("--yes", action="store_true", help="Accept reviewed full-history replacements")
+    decision.add_argument(
+        "--accept", metavar="FILE", help="Accept only the replacement captures this file approves by SHA-256"
+    )
+    parser.add_argument("--report", action="store_true", help="Print the run's review as JSON; fetch nothing")
     args = parser.parse_args(argv)
     return run(
         settings.data(),
@@ -530,5 +641,8 @@ def main(argv=None):
         replace_symbols=names(args.replace),
         retry=names(args.retry),
         yes=args.yes,
+        exclude_symbols=names(args.exclude),
+        accept=args.accept,
+        report_only=args.report,
     )
 
