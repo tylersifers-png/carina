@@ -7,7 +7,7 @@ the decisions.
 
 ## Status
 
-Version 0.5.0 maintains four datasets:
+Version 0.5.1 maintains four datasets:
 
 - **company**: daily market bars from Yahoo Finance for selected companies and
   benchmarks, and selected SEC companyfacts;
