@@ -15,9 +15,6 @@ Commands:
     index refresh|verify|import-company
                             refresh the benchmark bars, a dataset apart from the companies
     audit financial|market  audit a verified dataset
-    sync status|pull|push company|macro|index|index-membership-evidence|sec-source
-                            fast-forward-only Drive sync of a staged dataset
-    drive download|upload   non-destructive Drive sync of explicit paths
     export SOURCE... --out DIR
                             write parquet files or datasets as CSV for scratch analysis
 
@@ -73,18 +70,6 @@ def _audit(argv):
     return kinds[argv[0]](argv[1:])
 
 
-def _sync(argv):
-    from carina import sync
-
-    return sync.main(argv)
-
-
-def _drive(argv):
-    from carina import drive
-
-    return drive.main(argv)
-
-
 def _export(argv):
     from carina import export
 
@@ -129,8 +114,6 @@ COMMANDS = {
     "macro": _macro,
     "index": _index,
     "audit": _audit,
-    "sync": _sync,
-    "drive": _drive,
     "export": _export,
     "sec-source": _sec_source,
     "sec-filings": _sec_filings,

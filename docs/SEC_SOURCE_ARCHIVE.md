@@ -50,8 +50,7 @@ It is an index into the raw objects, not evidence that the original filing or al
 of its components have been archived. Coverage reports that distinction.
 
 Runs are resumable under `runs/sec-source/<run-id>/`. `capture` and `build` never
-promote. `promote` is a separate explicit action. Drive synchronization is also
-separate:
+promote. `promote` is a separate explicit action:
 
 ```text
 carina sec-source estimate --issuer-plan PLAN.json
@@ -60,11 +59,9 @@ carina sec-source capture --run-id ID
 carina sec-source build --run-id ID
 carina sec-source verify DATA/runs/sec-source/ID/candidate
 carina sec-source promote --run-id ID
-carina sync status|pull|push sec-source
 ```
 
-The archive and curated company dataset have independent manifests and sync
-heads. Promoting the company dataset cannot delete the only archived raw copy.
+The archive and curated company dataset have independent manifests. Promoting the company dataset cannot delete the only archived raw copy.
 
 ## Shared-object-store migration candidate
 

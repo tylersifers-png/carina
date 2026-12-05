@@ -9,7 +9,6 @@ import pytest
 
 from carina import settings, store
 from carina import common as sec
-from carina.drive import RemoteItem
 from carina.registry import company, metrics_for
 from tests.registry_fixture import (
     INITIAL_COMPANIES,
@@ -19,30 +18,12 @@ from tests.registry_fixture import (
 
 # Archive/control fixtures use the fixed ten-company approved list.
 COMPANIES = INITIAL_COMPANIES
-from tests.drive_fakes import MemoryDrive
 
 
 def test_sec_user_agent_uses_plain_declared_contact_format():
     assert store.sec_user_agent("operator@example.test", require_contact=True) == (
         "Carina Data Pipeline operator@example.test"
     )
-
-
-class MutableDrive(MemoryDrive):
-    def update_file(self, file_id, local_path, name):
-        if name == self.fail_upload:
-            raise RuntimeError("Simulated interruption")
-        for items in self.children.values():
-            for i, item in enumerate(items):
-                if item.id == file_id:
-                    items[i] = RemoteItem(
-                        file_id,
-                        name,
-                        item.mime_type,
-                        hashlib.md5(local_path.read_bytes()).hexdigest(),
-                    )
-        self.content[file_id] = local_path.read_bytes()
-        self.updated_files.append((file_id, name))
 
 
 def envelope(symbols=tuple(COMPANIES)):
