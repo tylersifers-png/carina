@@ -23,6 +23,13 @@ validated metrics. The bounded [original-filing archive](docs/SEC_FILING_ARCHIVE
 extends that raw layer with accession indexes, complete submissions, primary
 financial documents, filing XBRL components, and explicit dependency coverage.
 
+`object_store` provides the migration-safe primitive for a caller-owned shared
+raw-object store: exact uncompressed payload bytes select one deterministic-gzip
+object, concurrent writers serialize atomic creation, and legacy objects can be
+verified and copied without altering their receipts or run metadata. Adoption is
+explicit; existing run-local archives remain readable and no migration or
+deletion occurs merely by installing this version.
+
 Version 0.3.0 adds a resumable SEC financial refresh intended for a machine
 that can reach `data.sec.gov`. The manually started workflow in `.github/workflows/refresh.yml`
 is a backup that refreshes the macro series and, optionally, the market bars, then pushes
@@ -105,6 +112,7 @@ receipts.
 | `sec_source` | Complete issuer-level SEC source preservation, historical submissions discovery, content-addressed objects and capture vintages |
 | `sec_filings` | Bounded original-filing, XBRL-component and dependency preservation with offline source validation |
 | `sec_taxonomy` | Plans and verifies immutable version-specific XBRL taxonomy dependencies without making collection decisions |
+| `object_store` | Shared immutable content-addressed source objects with atomic writes and legacy import verification |
 | `financial_normalization` | Offline issuer-level filing fact and statement normalization with reporting-version and availability evidence |
 | `store`, `updates` | Capture, build and verify; selective expansion |
 | `fundamentals`, `registry`, `profiles` | SEC fact normalization, company identity, accounting profiles |
