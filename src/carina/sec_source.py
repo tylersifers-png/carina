@@ -15,6 +15,7 @@ historically available in its present form.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 import fcntl
 from functools import partial
@@ -277,9 +278,11 @@ def _fetch_one(fetch, url: str, user_agent: str):
     return raw, attempts[-1], attempts
 
 
-def _shared_store(root, state):
+def _shared_store(root, state, legacy_objects=None):
     if state["plan"].get("shared_objects"):
-        return object_store.SharedObjectStore(store.path_for(root, SHARED_ROOT))
+        return object_store.SharedObjectStore(
+            store.path_for(root, SHARED_ROOT), legacy_objects=legacy_objects
+        )
     return None
 
 
@@ -288,22 +291,34 @@ def _capture_object(root, run_id, shared, item):
     relative = _object_relative(digest)
     if item["object_path"] != relative:
         raise SecSourceError("Capture object path/hash mismatch")
-    path = shared.path(digest) if shared else store.path_for(_run_dir(root, run_id), relative)
-    payload = path.read_bytes()
+    if shared:
+        payload = shared.read_compressed(digest)
+    else:
+        path = store.path_for(_run_dir(root, run_id), relative)
+        payload = path.read_bytes()
     raw = gzip.decompress(payload)
     if sec.digest(raw) != digest or len(raw) != item["bytes"] or len(payload) != item["compressed_bytes"]:
         raise SecSourceError("Capture object hash or size mismatch")
     return raw, payload
 
 
-def _refresh_baseline(root, state, shared):
+def _refresh_baseline(root, state, shared, legacy_objects=None):
     baseline = state["plan"].get("refresh_baseline")
     if not baseline:
         return None, {}
     path = store.path_for(root, baseline["path"])
     if dataset.manifest_digest(path) != baseline["manifest_sha256"]:
         raise SecSourceError("Refresh baseline manifest mismatch")
-    verify(path, shared_root=shared.root)
+    manifest = _read_json(path / "manifest.json")
+    object_files = [
+        relative for relative in manifest.get("files", {})
+        if _object_digest(relative) is not None
+    ]
+    local_objects_complete = all((path / relative).is_file() for relative in object_files)
+    if local_objects_complete:
+        verify(path)
+    else:
+        verify(path, shared_root=shared.root, legacy_objects=legacy_objects)
     rows = pd.read_parquet(path / "retrievals.parquet").sort_values("retrieved_at", kind="stable")
     return path, {
         _source_key(row["issuer_id"], row["source_kind"], row["source_name"]): row
@@ -321,18 +336,24 @@ def _record_capture(
     raw: bytes,
     receipt: dict[str, Any],
     attempts: list[dict[str, Any]],
+    shared: object_store.SharedObjectStore | None,
 ) -> dict[str, Any]:
     url = _url(issuer["cik"], kind, name)
     value = _validate_response(raw, receipt, url, issuer["cik"], kind)
     task = state["plan"].get("collection_task")
-    shared = _shared_store(root, state)
     if shared:
         digest = sec.digest(raw)
         path = shared.path(digest)
-        size = path.stat().st_size if path.exists() else len(gzip.compress(raw, compresslevel=6, mtime=0))
-        if "collection_scope_ciks" in state["plan"]:
-            request_budget.reserve_object(root, task["task_id"], digest, size)
+        canonical_reuse = path.exists()
+        legacy_reuse = not canonical_reuse and digest in shared.legacy_objects
+        if canonical_reuse or legacy_reuse:
+            shared.read(digest)
+            size = len(shared.read_compressed(digest))
         else:
+            size = len(gzip.compress(raw, compresslevel=6, mtime=0))
+        if "collection_scope_ciks" in state["plan"] and not (canonical_reuse or legacy_reuse):
+            request_budget.reserve_object(root, task["task_id"], digest, size)
+        elif not (canonical_reuse or legacy_reuse):
             reserved = state.setdefault("object_reservations", {})
             if sum(reserved.values()) + (size if digest not in reserved else 0) > task["storage_limit_bytes"]:
                 raise SecSourceError("SEC source task compressed storage limit exceeded")
@@ -391,13 +412,23 @@ class RateLimiter:
         self.last = time.monotonic()
 
 
-def capture(root: Path, run_id: str, *, fetch=None, limiter=None) -> dict[str, Any]:
+def capture(
+    root: Path,
+    run_id: str,
+    *,
+    fetch=None,
+    limiter=None,
+    legacy_objects: Mapping[str, Path] | None = None,
+) -> dict[str, Any]:
     """Capture complete current responses and every referenced historical index."""
     root = Path(root)
     state = load(root, run_id)
     task = state["plan"].get("collection_task")
     if task is None:
-        return _capture(root, run_id, state, fetch=fetch, limiter=limiter)
+        return _capture(
+            root, run_id, state, fetch=fetch, limiter=limiter,
+            legacy_objects=legacy_objects,
+        )
     # One run owns the retained-byte budget. Serialize resumes and reject
     # alternate run IDs under the same approval before any network request.
     if run_id != task["task_id"] and "collection_scope_ciks" not in state["plan"]:
@@ -409,15 +440,18 @@ def capture(root: Path, run_id: str, *, fetch=None, limiter=None) -> dict[str, A
         request_budget.register(root, task)
         if state.get("completed_budget_audit") is not None:
             return state
-        return _capture(root, run_id, state, fetch=fetch, limiter=limiter)
+        return _capture(
+            root, run_id, state, fetch=fetch, limiter=limiter,
+            legacy_objects=legacy_objects,
+        )
 
 
-def _capture(root, run_id, state, *, fetch, limiter):
+def _capture(root, run_id, state, *, fetch, limiter, legacy_objects=None):
     provider = fetch or sec.fetch
     user_agent = store.sec_user_agent(require_contact=fetch is None)
     limiter = limiter or RateLimiter()
     task = state["plan"].get("collection_task")
-    shared = _shared_store(root, state)
+    shared = _shared_store(root, state, legacy_objects)
     if task:
         def authorize(url):
             limiter.wait()
@@ -428,7 +462,7 @@ def _capture(root, run_id, state, *, fetch, limiter):
             attempt_authorizer=authorize,
             attempt_recorder=partial(request_budget.record_outcome, root),
         )
-    _, prior_rows = _refresh_baseline(root, state, shared)
+    _, prior_rows = _refresh_baseline(root, state, shared, legacy_objects)
     completed = {
         _source_key(item["issuer_id"], item["source_kind"], item["source_name"]): item
         for item in state["captures"]
@@ -447,7 +481,10 @@ def _capture(root, run_id, state, *, fetch, limiter):
         raw, receipt, attempts = _fetch_one(provider, url, user_agent)
         if total + len(raw) > MAX_RUN_BYTES:
             raise SecSourceError("SEC source run exceeds bounded raw size")
-        value = _record_capture(root, run_id, state, issuer, kind, name, raw, receipt, attempts)
+        value = _record_capture(
+            root, run_id, state, issuer, kind, name, raw, receipt, attempts,
+            shared=shared,
+        )
         item = state["captures"][-1]
         completed[key] = item
         total += len(raw)
@@ -596,7 +633,13 @@ def _filing_rows(capture: dict[str, Any], raw: bytes) -> list[dict[str, Any]]:
     return result
 
 
-def build(root: Path, run_id: str, *, output: Path | None = None) -> Path:
+def build(
+    root: Path,
+    run_id: str,
+    *,
+    output: Path | None = None,
+    legacy_objects: Mapping[str, Path] | None = None,
+) -> Path:
     """Build a cumulative, verified candidate without promoting it."""
     root = Path(root)
     state = load(root, run_id)
@@ -615,10 +658,10 @@ def build(root: Path, run_id: str, *, output: Path | None = None) -> Path:
             raise SecSourceError("Candidate destination must be empty")
     destination.mkdir(parents=True, exist_ok=True)
     staged = store.path_for(root, STAGED)
-    shared = _shared_store(root, state)
+    shared = _shared_store(root, state, legacy_objects)
     if shared and (staged / "manifest.json").exists():
         raise SecSourceError("Shared candidate requires an explicit staged-archive migration")
-    baseline, _ = _refresh_baseline(root, state, shared)
+    baseline, _ = _refresh_baseline(root, state, shared, legacy_objects)
     if baseline is None:
         existing, existing_attempts, lineage = _copy_existing(staged, destination)
     else:
@@ -834,7 +877,11 @@ def build(root: Path, run_id: str, *, output: Path | None = None) -> Path:
         "files": {**_inventory(destination), **shared_files},
     }
     (destination / "manifest.json").write_bytes(sec.encoded(manifest))
-    verify(destination, shared_root=shared.root if shared else None)
+    verify(
+        destination,
+        shared_root=shared.root if shared else None,
+        legacy_objects=legacy_objects,
+    )
     return destination
 
 
@@ -862,7 +909,7 @@ def _verify_shared_files(
     if not archived:
         raise SecSourceError("Shared archive has no source objects")
     for digest, (relative, expected) in archived.items():
-        payload = shared.path(digest).read_bytes()
+        payload = shared.read_compressed(digest)
         if {"bytes": len(payload), "sha256": sec.digest(payload)} != expected:
             raise SecSourceError("Shared archive object checksum mismatch: " + relative)
 
@@ -903,13 +950,21 @@ def export_shared_candidate(source: Path, output: Path, shared_root: Path) -> di
     return restored
 
 
-def verify(path: Path, *, shared_root: Path | None = None) -> dict[str, Any]:
+def verify(
+    path: Path,
+    *,
+    shared_root: Path | None = None,
+    legacy_objects: Mapping[str, Path] | None = None,
+) -> dict[str, Any]:
     """Verify the full manifest, raw-object hashes, and retrieval relationships."""
     path = Path(path)
     manifest = _read_json(path / "manifest.json")
     if manifest.get("schema") != ARCHIVE_SCHEMA or manifest.get("status") != "VERIFIED":
         raise SecSourceError("Unexpected SEC source archive manifest")
-    shared = object_store.SharedObjectStore(shared_root) if shared_root is not None else None
+    shared = (
+        object_store.SharedObjectStore(shared_root, legacy_objects=legacy_objects)
+        if shared_root is not None else None
+    )
     if shared is None:
         dataset.verify_files(path, manifest)
     else:

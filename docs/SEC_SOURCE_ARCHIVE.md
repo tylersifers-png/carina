@@ -127,6 +127,14 @@ space once per task. An interrupted write keeps its reservation, and a
 completed run freezes its budget audit so a later batch cannot change its
 candidate on replay.
 
+Callers of the Python `capture`, `build`, and `verify` APIs can supply the
+same read-only `legacy_objects` mapping of uncompressed SHA-256 values to
+absolute paths of retained gzip objects. The shared store prefers its
+canonical object and resolves a matching legacy object in place on a miss.
+The candidate still binds the gzip bytes through its manifest. Keep the
+mapping and referenced objects available for verification. The task's
+compressed-byte allowance is reserved only for newly written payloads.
+
 ## Point-in-time boundary
 
 A retrieval timestamp proves when Carina obtained a response. It does not prove

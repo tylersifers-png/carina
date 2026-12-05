@@ -8,6 +8,7 @@ does not remove legacy run-local objects.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 import fcntl
 import gzip
@@ -61,8 +62,35 @@ def _reject_symlinks(path: Path, boundary: Path) -> None:
 class SharedObjectStore:
     """Write and verify exact source payloads under one caller-provided root."""
 
-    def __init__(self, root: Path):
+    def __init__(
+        self, root: Path, *, legacy_objects: Mapping[str, Path] | None = None
+    ):
         self.root = Path(root).absolute()
+        self.legacy_objects = {}
+        for digest, path in (legacy_objects or {}).items():
+            sec.identity(digest)
+            legacy_path = Path(path)
+            if not legacy_path.is_absolute():
+                raise ObjectStoreError("Legacy object path must be absolute")
+            self._reject_symlink_path(legacy_path)
+            self.legacy_objects[digest] = legacy_path
+
+    @staticmethod
+    def _reject_symlink_path(path: Path) -> None:
+        current = Path(path.anchor)
+        for part in path.parts[1:]:
+            current /= part
+            if current.is_symlink():
+                raise ObjectStoreError("Object path contains a symlink")
+
+    def _legacy_path(self, sha256: str) -> Path | None:
+        path = self.legacy_objects.get(sha256)
+        if path is None:
+            return None
+        self._reject_symlink_path(path)
+        if not path.is_file():
+            raise ObjectStoreError("Mapped legacy object is missing")
+        return path
 
     def path(self, sha256: str) -> Path:
         target = self.root / object_relative(sha256)
@@ -84,6 +112,17 @@ class SharedObjectStore:
         sha256 = sec.digest(raw)
         target = self.path(sha256)
         compressed = gzip.compress(raw, compresslevel=6, mtime=0)
+        if not target.exists() and self._legacy_path(sha256) is not None:
+            legacy_compressed = self.read_compressed(sha256)
+            if gzip.decompress(legacy_compressed) != raw:
+                raise ObjectStoreError("Legacy content-addressed object mismatch")
+            return ObjectReference(
+                schema=SCHEMA,
+                source_sha256=sha256,
+                object_path=object_relative(sha256).as_posix(),
+                bytes=len(raw),
+                compressed_bytes=len(legacy_compressed),
+            )
         lock = self._lock()
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -118,16 +157,30 @@ class SharedObjectStore:
         )
 
     def read(self, sha256: str) -> bytes:
-        path = self.path(sha256)
+        compressed = self.read_compressed(sha256)
         try:
-            raw = gzip.decompress(path.read_bytes())
-        except FileNotFoundError as exc:
-            raise ObjectStoreError("Shared object is missing") from exc
+            raw = gzip.decompress(compressed)
         except (gzip.BadGzipFile, EOFError, OSError) as exc:
             raise ObjectStoreError("Shared object is not valid gzip") from exc
         if sec.digest(raw) != sha256:
             raise ObjectStoreError("Shared object hash mismatch")
         return raw
+
+    def read_compressed(self, sha256: str) -> bytes:
+        canonical = self.path(sha256)
+        if canonical.exists():
+            return canonical.read_bytes()
+        legacy = self._legacy_path(sha256)
+        if legacy is None:
+            raise ObjectStoreError("Shared object is missing")
+        try:
+            compressed = legacy.read_bytes()
+            raw = gzip.decompress(compressed)
+        except (gzip.BadGzipFile, EOFError, OSError) as exc:
+            raise ObjectStoreError("Mapped legacy object is unavailable or invalid") from exc
+        if sec.digest(raw) != sha256:
+            raise ObjectStoreError("Mapped legacy object hash mismatch")
+        return compressed
 
     def verify(self, reference: ObjectReference | dict) -> dict[str, int | str]:
         value = reference.to_dict() if isinstance(reference, ObjectReference) else reference
@@ -138,7 +191,7 @@ class SharedObjectStore:
         if value.get("object_path") != expected_path:
             raise ObjectStoreError("Shared object path does not match its hash")
         raw = self.read(sha256)
-        stored = self.path(sha256).stat().st_size
+        stored = len(self.read_compressed(sha256))
         if len(raw) != int(value.get("bytes", -1)) or stored != int(
             value.get("compressed_bytes", -1)
         ):

@@ -258,7 +258,7 @@ def test_budgeted_shared_capture_reuses_payloads_across_runs(tmp_path, increment
             "task_id": run,
             "scope_sha256": sec.digest(sec.encoded({"workflow": "sec-source", "ciks": [CIK]})),
             "request_limit": 3,
-            "storage_limit_bytes": 16 * 1024**2,
+            "storage_limit_bytes": 1 if run == "second" else 16 * 1024**2,
             "decision_id": run,
             "decision_sha256": sec.digest(run.encode()),
             "approved_at": "2026-11-25T12:00:00+00:00",
@@ -284,6 +284,10 @@ def test_budgeted_shared_capture_reuses_payloads_across_runs(tmp_path, increment
         sec_source.capture(root, run, fetch=fetch, limiter=NoWait())
         reused = incremental and bool(references)
         assert request_budget.audit(root, run)["attempts_consumed"] == (1 if reused else 3)
+        if run == "second":
+            assert result.get("object_reservations", {}) == {}
+        else:
+            assert result.get("object_reservations", {})
         candidate = sec_source.build(root, run)
         shared = root / sec_source.SHARED_ROOT
         assert sec_source.verify(candidate, shared_root=shared)["retrievals"] == (4 if reused else 3)
@@ -296,6 +300,113 @@ def test_budgeted_shared_capture_reuses_payloads_across_runs(tmp_path, increment
     else:
         assert set(references[0].retrieval_id).isdisjoint(references[1].retrieval_id)
     assert len(list(shared.rglob("*.gz"))) == 3
+
+
+def test_shared_incremental_capture_reads_mapped_legacy_objects_without_reserving_them(tmp_path):
+    root = tmp_path / "data"
+    baseline_plan = _plan(tmp_path / "baseline-plan.json")
+    sec_source.initialize(root, "baseline", baseline_plan)
+    baseline_result = sec_source.capture(
+        root, "baseline", fetch=_provider([]), limiter=NoWait()
+    )
+    assert not baseline_result["errors"]
+    baseline = sec_source.build(root, "baseline")
+    retrievals = pd.read_parquet(baseline / "retrievals.parquet")
+    legacy_objects = {
+        row.source_sha256: (baseline / row.object_path).absolute()
+        for row in retrievals.itertuples(index=False)
+    }
+
+    task_id = "legacy-reuse"
+    plan_path = _plan(tmp_path / "incremental-plan.json")
+    plan = json.loads(plan_path.read_bytes())
+    plan.update(shared_objects=True, collection_scope_ciks=[CIK])
+    plan["collection_task"] = {
+        "schema": request_budget.TASK_SCHEMA,
+        "task_id": task_id,
+        "scope_sha256": sec.digest(sec.encoded({"workflow": "sec-source", "ciks": [CIK]})),
+        "request_limit": 3,
+        "storage_limit_bytes": 1,
+        "decision_id": task_id,
+        "decision_sha256": sec.digest(task_id.encode()),
+        "approved_at": "2026-11-26T12:00:00+00:00",
+    }
+    plan["refresh_baseline"] = {
+        "path": baseline.relative_to(root).as_posix(),
+        "manifest_sha256": sec.digest((baseline / "manifest.json").read_bytes()),
+        "reconcile_after_days": 30,
+    }
+    plan_path.write_bytes(sec.encoded(plan))
+    sec_source.initialize(root, task_id, plan_path)
+    calls = []
+    fixture = _provider(calls, retrieved="2026-11-26T12:00:01+00:00")
+
+    def fetch(url, agent, *, max_body, attempt_authorizer, attempt_recorder):
+        attempt = attempt_authorizer(url)
+        raw, receipts = fixture(url, agent, max_body=max_body)
+        attempt_recorder(attempt, "HTTP_RESPONSE", receipts[-1])
+        return raw, receipts
+
+    result = sec_source.capture(
+        root,
+        task_id,
+        fetch=fetch,
+        limiter=NoWait(),
+        legacy_objects=legacy_objects,
+    )
+
+    assert not result["errors"]
+    assert len(calls) == request_budget.audit(root, task_id)["attempts_consumed"] == 1
+    assert request_budget.reserved_bytes(root, task_id) == 0
+    shared = root / sec_source.SHARED_ROOT
+    candidate = sec_source.build(
+        root, task_id, legacy_objects=legacy_objects
+    )
+    assert sec_source.verify(
+        candidate, shared_root=shared, legacy_objects=legacy_objects
+    )["retrievals"] == 4
+    assert not list(shared.rglob("*.gz"))
+
+
+def test_shared_capture_fails_closed_for_corrupt_mapped_legacy_object(tmp_path):
+    raw = _provider([])(f"https://data.sec.gov/submissions/CIK{CIK}.json", "test", max_body=1024 * 1024)[0]
+    digest = sec.digest(raw)
+    legacy = tmp_path / "corrupt.gz"
+    legacy.write_bytes(gzip.compress(b"wrong payload", mtime=0))
+    plan_path = _plan(tmp_path / "plan.json")
+    plan = json.loads(plan_path.read_bytes())
+    plan["shared_objects"] = True
+    plan["collection_task"] = {
+        "schema": request_budget.TASK_SCHEMA,
+        "task_id": "corrupt-mapping",
+        "scope_sha256": sec.digest(sec.encoded({"workflow": "sec-source", "ciks": [CIK]})),
+        "request_limit": 3,
+        "storage_limit_bytes": 4096,
+        "decision_id": "corrupt-mapping",
+        "decision_sha256": sec.digest(b"corrupt-mapping"),
+        "approved_at": "2026-11-26T12:00:00+00:00",
+    }
+    plan_path.write_bytes(sec.encoded(plan))
+    root = tmp_path / "data"
+    sec_source.initialize(root, "corrupt-mapping", plan_path)
+    fixture = _provider([])
+
+    def fetch(url, agent, *, max_body, attempt_authorizer, attempt_recorder):
+        attempt = attempt_authorizer(url)
+        raw, receipts = fixture(url, agent, max_body=max_body)
+        attempt_recorder(attempt, "HTTP_RESPONSE", receipts[-1])
+        return raw, receipts
+
+    result = sec_source.capture(
+        root,
+        "corrupt-mapping",
+        fetch=fetch,
+        limiter=NoWait(),
+        legacy_objects={digest: legacy.absolute()},
+    )
+
+    assert next(iter(result["errors"].values()))["type"] == "ObjectStoreError"
+    assert not list((root / sec_source.SHARED_ROOT).rglob("*.gz"))
 
 
 def test_submissions_first_detects_amendments_and_periodic_refresh():
