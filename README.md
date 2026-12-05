@@ -74,7 +74,7 @@ Planned next:
 
 ```bash
 make setup          # Python 3.12 virtual environment with uv
-make test
+make test           # installs any dependency pyproject.toml added since setup, then runs the tests
 carina --help
 ```
 
