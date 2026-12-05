@@ -10,8 +10,10 @@ Commands:
     sec-normalize ...       build and query offline filing-level financial facts
     collect | build | verify  capture SEC facts and new companies, build, verify
     macro refresh|verify    refresh macro series and record their revisions
+    index refresh|verify|import-company
+                            refresh the benchmark bars, a dataset apart from the companies
     audit financial|market  audit a verified dataset
-    sync status|pull|push company|macro|sec-source
+    sync status|pull|push company|macro|index|sec-source
                             fast-forward-only Drive sync of a staged dataset
     drive download|upload   non-destructive Drive sync of explicit paths
     export SOURCE... --out DIR
@@ -52,6 +54,12 @@ def _macro(argv):
     from carina import macro
 
     return macro.main(argv)
+
+
+def _index(argv):
+    from carina import index
+
+    return index.main(argv)
 
 
 def _audit(argv):
@@ -111,6 +119,7 @@ COMMANDS = {
     "build": _store("build"),
     "verify": _store("verify"),
     "macro": _macro,
+    "index": _index,
     "audit": _audit,
     "sync": _sync,
     "drive": _drive,
