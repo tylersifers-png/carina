@@ -128,6 +128,10 @@ def test_tolerances_are_the_callers_decision():
         crosscheck.tolerances({**LIMITS, "close_relative": -1})
     with pytest.raises(ValueError, match="cross_source"):
         crosscheck.tolerances({k: v for k, v in LIMITS.items() if k != "total_return"})
+    assert crosscheck.tolerances({**LIMITS, "review_from": "2026-12-07"})["review_from"] == "2026-12-07"
+    for bad in ("2026-13-01", "12/07/2026", 20261207):
+        with pytest.raises(ValueError, match="review_from"):
+            crosscheck.tolerances({**LIMITS, "review_from": bad})
 
 
 def test_the_command_writes_the_report(tmp_path, monkeypatch, capsys):

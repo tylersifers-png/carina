@@ -320,3 +320,70 @@ def test_only_blocking_market_flags_stop_expansion():
     plan["request"]["add_companies"] = False
     market.require_expansion_ready(plan)
 
+
+
+def source(review_from="1997-01-06", closes=(100.0, 101.0, 103.0), status="CHECKED"):
+    from carina import crosscheck
+
+    dates = ["1997-01-02", "1997-01-03", "1997-01-06"]
+    bars = pd.DataFrame([dict(symbol="AAPL", session_date=d, open=c, high=c + 1, low=c - 1, close=c, volume=100.0)
+                         for d, c in zip(dates, closes)])
+    actions = pd.DataFrame(columns=["action_type", "symbol", "ex_date", "detail"])
+    limits = crosscheck.tolerances(dict(close_relative=0.0005, close_absolute=0.01, total_return=0.001, price_relative=0.001,
+                                        volume_relative=0.25, dividend_relative=0.01, dividend_absolute=0.001, review_from=review_from))
+    ref = dict(bars=bars, actions=actions, config=dict(bars_start=dates[0], corporate_actions_start=dates[0]),
+               symbols=["AAPL"], through=dates[-1], manifest_sha256="0" * 64)
+    return dict(status=status, limits=limits, reference=ref)
+
+
+def assess_against(series, reference, records=None):
+    frame, sources = series
+    return market.evaluate(frame, ["AAPL"], sources, benchmarks=["^GSPC", "^SP500TR"], acknowledged=records or acks(),
+                           reference=reference)
+
+
+def test_a_source_disagreement_from_review_from_is_one_review_flag_per_value(series):
+    report = assess_against(series, source())
+    flags = [f for f in report["flags"] if f["rule"] == market.SOURCE_RULE]
+    assert [(f["symbol"], f["evidence"]["check"], f["evidence"]["session_date"], f["severity"]) for f in flags] == [
+        ("AAPL", "CLOSE", "1997-01-06", "REVIEW"), ("AAPL", "TOTAL_RETURN", "1997-01-06", "REVIEW")]
+    assert report["status"] == "FLAGGED" and report["flagged_companies"] == ["AAPL"]  # reviewed, never blocking
+    assert flags[0]["evidence"] == dict(check="CLOSE", session_date="1997-01-06", primary=102.0, reference=103.0, difference=-1.0)
+    summary = report["source_crosscheck"]
+    assert summary["status"] == "CHECKED" and summary["review_from"] == "1997-01-06" and summary["findings_before_review_from"] == 0
+
+    # A decision covers its value; a later disagreement for the company is a new flag.
+    decided = assess_against(series, source(), acks(*[decide(f, "expected") for f in flags]))
+    assert decided["status"] == "CLEAN" and decided["source_crosscheck"] == summary
+    later = assess_against(series, source(closes=(100.0, 101.5, 103.0), review_from="1997-01-03"), acks(*[decide(f, "expected") for f in flags]))
+    assert sorted((f["evidence"]["check"], f["evidence"]["session_date"], f["status"]) for f in later["flags"]) == [
+        ("CLOSE", "1997-01-03", "OPEN"), ("CLOSE", "1997-01-06", "REVIEWED"),
+        ("TOTAL_RETURN", "1997-01-03", "OPEN"), ("TOTAL_RETURN", "1997-01-06", "OPEN")]  # its evidence changed, so it reopens
+
+    # Before review_from a disagreement is only counted; with no reference nothing is compared.
+    late = assess_against(series, source(review_from="1997-01-07"))
+    assert late["status"] == "CLEAN" and late["source_crosscheck"]["findings_before_review_from"] == 2
+    assert assess_against(series, None)["source_crosscheck"] == dict(status="NOT_ASSESSED")
+    unavailable = assess_against(series, dict(status="REFERENCE_INVALID", error="ValueError: hash mismatch"))
+    assert unavailable["status"] == "CLEAN" and unavailable["source_crosscheck"]["status"] == "REFERENCE_INVALID"
+
+
+def test_the_reference_is_used_only_when_review_from_is_set_and_never_stops_the_review(tmp_path):
+    assert market.source_reference(tmp_path)["status"] == "NOT_CONFIGURED"  # the fixture thresholds have no cross_source
+    decisions = tmp_path / "decisions"
+    decisions.mkdir()
+    for name in ("collection.json", "reviews.json"):
+        (decisions / name).write_bytes((settings.decisions() / name).read_bytes())
+    thresholds = json.loads((settings.decisions() / "thresholds.json").read_bytes())
+    thresholds["cross_source"] = dict(source()["limits"])
+    (decisions / "thresholds.json").write_text(json.dumps(thresholds))
+    settings.configure(decisions=decisions)
+    assert market.source_reference(tmp_path)["status"] == "NO_REFERENCE"
+    folder = tmp_path / "staged/reference/alpaca"
+    folder.mkdir(parents=True)
+    (folder / "manifest.json").write_text(json.dumps(dict(schema="something else")))
+    broken = market.source_reference(tmp_path)
+    assert broken["status"] == "REFERENCE_INVALID" and "Not an Alpaca reference manifest" in broken["error"]
+    del thresholds["cross_source"]["review_from"]
+    (decisions / "thresholds.json").write_text(json.dumps(thresholds))
+    assert market.source_reference(tmp_path)["status"] == "NOT_CONFIGURED"

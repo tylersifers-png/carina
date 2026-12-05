@@ -16,7 +16,11 @@ from carina.registry import BENCHMARKS, BENCHMARK_STARTS, company
 from carina import dataset
 from carina import settings as decisions_input
 
-VERSION = "company-market-quality-1.2"
+VERSION = "company-market-quality-1.3"
+SOURCE_RULE = "SOURCE_DISAGREEMENT"
+# A source disagreement is one flag per value, so a decision about one session is not
+# reopened by a later disagreement for the same company.
+SOURCE_EVIDENCE = ("check", "session_date", "primary", "reference", "difference", "detail", "ratio", "dividend")
 VALUES = [
     "Open",
     "High",
@@ -84,6 +88,59 @@ def documented_events(symbol):
     return sorted(result, key=lambda e: (sorted(e["session_dates"]), e["event_type"]))
 
 
+def source_reference(root=None):
+    """What the market review compares against: the Alpaca reference and the ``cross_source`` tolerances.
+
+    Only a ``review_from`` date turns the comparison on. A missing, unreadable or
+    unverifiable reference is reported in the assessment and never stops it: the
+    reference checks the record, it does not gate it.
+    """
+    from carina import crosscheck
+
+    limits = crosscheck.configured()
+    if limits is None or crosscheck.REVIEW_FROM not in limits:
+        return dict(status="NOT_CONFIGURED")
+    try:
+        root = Path(root) if root is not None else decisions_input.data()
+        ref = crosscheck.reference(root)
+    except Exception as exc:  # noqa: BLE001 - reported, never raised
+        return dict(status="REFERENCE_INVALID", error=f"{type(exc).__name__}: {exc}"[:300])
+    if ref is None:
+        return dict(status="NO_REFERENCE")
+    return dict(status="CHECKED", limits=limits, reference=ref)
+
+
+def source_flags(daily, symbols, source):
+    """(flags evidence by symbol, summary): review findings on or after ``review_from``."""
+    from carina import crosscheck
+
+    if source is None:
+        return [], dict(status="NOT_ASSESSED")
+    if source["status"] != "CHECKED":
+        return [], {k: v for k, v in source.items() if k in ("status", "error")}
+    limits, ref = source["limits"], source["reference"]
+    prim = daily[daily.symbol.isin(symbols)][crosscheck.PRIMARY].copy()
+    prim["symbol"], prim["session_date"] = prim.symbol.astype(str), prim.session_date.astype(str)
+    prim = prim.assign(dataset="company").sort_values(["symbol", "session_date"]).reset_index(drop=True)
+    findings, compared, window = crosscheck.against(prim, ref, limits)
+    found = [
+        (f["symbol"], {k: f[k] for k in SOURCE_EVIDENCE if f.get(k) is not None})
+        for f in findings
+        if f["severity"] == "review" and f["session_date"] >= limits[crosscheck.REVIEW_FROM]
+    ]
+    summary = dict(
+        status="CHECKED",
+        reference="alpaca",
+        reference_manifest_sha256=ref["manifest_sha256"],
+        tolerances_sha256=digest(limits),
+        review_from=limits[crosscheck.REVIEW_FROM],
+        window=window,
+        compared=compared,
+        findings_before_review_from=sum(f["severity"] == "review" for f in findings) - len(found),
+    )
+    return found, summary
+
+
 @lru_cache(maxsize=16)
 def sessions(start, end):
     return (
@@ -101,6 +158,7 @@ def evaluate(
     benchmarks=None,
     acknowledged=None,
     identity_tables=None,
+    reference=None,
 ):
     settings = policy()
     records = acknowledgements() if acknowledged is None else list(acknowledged)
@@ -110,10 +168,10 @@ def evaluate(
     flags = []
     histories = {}
 
-    def add(rule, symbol, evidence, severity="REVIEW"):
+    def add(rule, symbol, evidence, severity="REVIEW", key=()):
         flags.append(
             dict(
-                id=digest([rule, symbol]),
+                id=digest([rule, symbol, *key]),
                 rule=rule,
                 symbol=symbol,
                 severity=severity,
@@ -368,6 +426,11 @@ def evaluate(
                         scope="Exclude unmatched tail until explicit benchmark period update",
                     ),
                 )
+    # A disagreement with the reference source on a session from ``review_from`` on is
+    # one review flag per value. It never blocks: Yahoo stays the record.
+    found, source_summary = source_flags(daily, [*symbols, *benchmarks], reference)
+    for symbol, evidence in found:
+        add(SOURCE_RULE, symbol, evidence, key=(evidence["check"], evidence["session_date"]))
     # An acknowledgement covers one flag and its exact evidence; if the evidence
     # changes the flag reopens. Block errors are never waivable.
     for flag in flags:
@@ -403,6 +466,7 @@ def evaluate(
         open_flags=len(open_flags),
         flag_counts=dict(Counter(f["rule"] for f in open_flags)),
         histories=histories,
+        source_crosscheck=source_summary,
         flags=flags,
         excluded_scopes=[
             dict(
@@ -429,7 +493,8 @@ def evaluate(
     )
 
 
-def assess(path, *, acknowledged=None):
+def assess(path, *, acknowledged=None, reference=None):
+    """Assess a company dataset; ``reference`` defaults to ``source_reference()`` of the data directory."""
     path = Path(path)
     manifest = json.loads((path / "manifest.json").read_bytes())
     sources = json.loads((path / "sources.json").read_bytes())
@@ -443,6 +508,7 @@ def assess(path, *, acknowledged=None):
             name: dataset.read_table(path, name)
             for name in ["companies", "securities"]
         },
+        reference=source_reference() if reference is None else reference,
     )
 
 
