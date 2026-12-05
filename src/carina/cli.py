@@ -4,10 +4,11 @@
 
 Commands:
     refresh market|sec ...  refresh market data or SEC financial facts
+    index-membership ...    capture and verify official index announcements
     collect | build | verify  capture SEC facts and new companies, build, verify
     macro refresh|verify    refresh macro series and record their revisions
     audit financial|market  audit a verified dataset
-    sync status|pull|push company|macro
+    sync status|pull|push company|index-membership-evidence|macro
                             fast-forward-only Drive sync of a staged dataset
     drive download|upload   non-destructive Drive sync of explicit paths
     export SOURCE... --out DIR
@@ -77,6 +78,12 @@ def _export(argv):
     return export.main(argv)
 
 
+def _index_membership(argv):
+    from carina import index_membership
+
+    return index_membership.main(argv)
+
+
 COMMANDS = {
     "refresh": _refresh,
     "collect": _store("collect"),
@@ -87,6 +94,7 @@ COMMANDS = {
     "sync": _sync,
     "drive": _drive,
     "export": _export,
+    "index-membership": _index_membership,
 }
 
 

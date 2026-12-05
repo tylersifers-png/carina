@@ -8,7 +8,7 @@ import pytest
 
 from tests.test_store import built, fake_market  # noqa: F401
 from tests.test_updates import state  # noqa: F401
-from carina import common as sec, store, dataset, refresh
+from carina import common as sec, store, dataset, refresh, registry
 
 FIELDS = ["Open", "High", "Low", "Close", "Adj Close", "Volume", "Dividends", "Stock Splits"]
 RUN = "test"
@@ -56,6 +56,20 @@ def tamper(state_value, symbol_index, edit):
 
 def head(root):
     return dataset.manifest_digest(root / store.STAGED)
+
+
+def test_default_plan_uses_active_decision_scope(state, monkeypatch):
+    current = json.loads((state / store.STAGED / "manifest.json").read_text())
+    chosen = current["companies"][:2]
+    monkeypatch.setattr(registry, "refresh_symbols", lambda: chosen)
+    value = plan(state)
+    assert value["plan"]["request"]["companies"] == chosen
+
+
+def test_default_plan_blocks_active_symbol_missing_from_store(state, monkeypatch):
+    monkeypatch.setattr(registry, "refresh_symbols", lambda: ["NOT_STAGED"])
+    with pytest.raises(ValueError, match="must first be added"):
+        plan(state)
 
 
 def test_collect_resumes_after_failure_and_pins_the_cutoff(state):

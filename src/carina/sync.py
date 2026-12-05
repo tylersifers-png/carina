@@ -108,6 +108,8 @@ def pull(sync: DriveSync, *, staged: str = STAGED) -> dict:
     found = status(sync, staged=staged)
     if found["relation"] == "in_sync":
         return dict(found, pulled=0)
+    if found["relation"] == "both_empty":
+        return dict(found, pulled=0)
     if found["relation"] not in PULLABLE:
         raise DriveSyncError("Refusing to pull: " + found["relation"])
     scratch = sync.local_root / "scratch" / "pull"
@@ -135,7 +137,11 @@ def pull(sync: DriveSync, *, staged: str = STAGED) -> dict:
     return dict(found, relation="in_sync", local=found["remote"], pulled=len(manifest["files"]) + 1)
 
 
-DATASETS = {"company": "staged/company", "macro": "staged/macro"}
+DATASETS = {
+    "company": "staged/company",
+    "index-membership-evidence": "staged/index-membership-evidence",
+    "macro": "staged/macro",
+}
 
 
 def main(argv=None) -> int:

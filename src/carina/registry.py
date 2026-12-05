@@ -44,6 +44,16 @@ def identity(row):
     )
 
 
+def market_refresh_active(row):
+    """Whether a caller currently authorizes extending this market series."""
+    value = row.get("market_refresh_active", True)
+    if type(value) is not bool:
+        raise ValueError(
+            f"Company {row.get('symbol')!r} market_refresh_active must be boolean"
+        )
+    return value
+
+
 class _Lazy(Mapping):
     """A mapping read from ``collection.json`` on first use.
 
@@ -86,6 +96,14 @@ def _companies(collection, rows=None):
     rows = collection["companies"] if rows is None else rows
     rows = rows.to_dict("records") if hasattr(rows, "to_dict") else list(rows)
     return {r["symbol"]: identity(r) for r in _unique(rows, "companies")}
+
+
+def refresh_symbols(collection=None):
+    """Approved company symbols whose forward market series should be extended."""
+    content = settings.collection() if collection is None else collection
+    rows = content["companies"]
+    _unique(rows, "companies")
+    return [row["symbol"] for row in rows if market_refresh_active(row)]
 
 
 def _benchmarks(collection, rows=None):

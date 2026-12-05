@@ -7,10 +7,12 @@ the decisions.
 
 ## Status
 
-Version 0.3.0 maintains two datasets:
+Carina maintains three datasets:
 
 - **company**: daily market bars from Yahoo Finance for selected companies and
   benchmarks, and selected SEC companyfacts;
+- **index membership evidence**: bounded captures of configured official public
+  announcement archives and newly discovered announcement pages; and
 - **macro**: FRED series (with a Federal Reserve download fallback), FINRA margin
   statistics and the Treasury par yield curve, with every revision kept.
 
@@ -37,13 +39,16 @@ Every command reads two directories, set by flags or environment variables:
 
 | Flag | Variable | Holds |
 | --- | --- | --- |
-| `--data` | `CARINA_DATA` | `staged/company/`, `staged/macro/`, `runs/` (work in progress, deleted on promotion), `receipts/` |
+| `--data` | `CARINA_DATA` | `staged/company/`, `staged/macro/`, `staged/index-membership-evidence/`, `runs/`, `receipts/` |
 | `--decisions` | `CARINA_DECISIONS` | `collection.json`, `thresholds.json`, `reviews.json` |
 
 The decision files:
 
 - `collection.json`: what to collect. Companies (symbol, CIK, name, sector,
-  accounting profile, first requested date), benchmarks, and the `macro` plan.
+  accounting profile, first requested date, and optional forward-market-refresh
+  status), benchmarks, configured public index-announcement sources, and the
+  `macro` plan. A missing forward-refresh status defaults to active for backward
+  compatibility.
 - `thresholds.json`: limits for the `financial` and `market` checks.
 - `reviews.json`: `fact_quarantines`, `financial_acknowledgements`,
   `market_acknowledgements` and `market_events`.
@@ -52,6 +57,10 @@ The decision files:
 carina --data DIR --decisions DIR refresh market   # stops for review with exit status 2
 carina --data DIR --decisions DIR refresh sec      # scans submissions, fetches facts only when needed
 carina --data DIR --decisions DIR macro refresh
+carina --data DIR --decisions DIR index-membership capture --run-id scan-ID
+carina --data DIR --decisions DIR index-membership verify
+carina sec-taxonomy propose STAGE2_CANDIDATE proposal.json
+carina sec-normalize build STAGE2_CANDIDATE OUTPUT
 carina --data DIR verify
 carina sync push company --drive-root-id ID        # fast-forward only
 carina export staged/macro --out DIR --limit 1000  # parquet to CSV for scratch analysis
@@ -85,6 +94,7 @@ receipts.
 | --- | --- |
 | `dataset` | Company dataset format: Hive-partitioned parquet, a manifest with per-file hashes and lineage, verified promotion |
 | `refresh`, `sec_refresh` | Resumable market and SEC refreshes: plan, collect, inspect, build, verify, promote |
+| `index_membership` | Bounded capture of configured official announcement archives; records source evidence but makes no membership decision |
 | `store`, `updates` | Capture, build and verify; selective expansion |
 | `fundamentals`, `registry`, `profiles` | SEC fact normalization, company identity, accounting profiles |
 | `quality`, `market_quality`, `audit` | Evidence-bound quality flags and audits |
