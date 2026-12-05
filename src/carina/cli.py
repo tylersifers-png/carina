@@ -15,6 +15,8 @@ Commands:
     index refresh|verify|import-company
                             refresh the benchmark bars, a dataset apart from the companies
     alpaca capture|verify   capture Alpaca daily bars and corporate actions as a reference dataset
+    crosscheck alpaca --out FILE
+                            report where the Yahoo bars and the Alpaca reference differ
     audit financial|market  audit a verified dataset
     export SOURCE... --out DIR
                             write parquet files or datasets as CSV for scratch analysis
@@ -66,6 +68,12 @@ def _alpaca(argv):
     from carina import alpaca
 
     return alpaca.main(argv)
+
+
+def _crosscheck(argv):
+    from carina import crosscheck
+
+    return crosscheck.main(argv)
 
 
 def _audit(argv):
@@ -121,6 +129,7 @@ COMMANDS = {
     "macro": _macro,
     "index": _index,
     "alpaca": _alpaca,
+    "crosscheck": _crosscheck,
     "audit": _audit,
     "export": _export,
     "sec-source": _sec_source,
