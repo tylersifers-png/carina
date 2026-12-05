@@ -7,7 +7,7 @@ the decisions.
 
 ## Status
 
-Version 0.6.0 maintains five datasets:
+Version 0.7.0 maintains five datasets:
 
 - **company**: daily market bars from Yahoo Finance for selected companies and
   benchmarks, and selected SEC companyfacts;
@@ -76,6 +76,8 @@ The decision files:
 
 ```bash
 carina --data DIR --decisions DIR refresh market   # stops for review with exit status 2
+carina --data DIR refresh market --run-id ID --report   # the run's review as JSON; fetches nothing
+carina --data DIR --decisions DIR refresh market --run-id ID --exclude A B --accept FILE
 carina --data DIR --decisions DIR refresh sec      # scans submissions, fetches facts only when needed
 carina --data DIR --decisions DIR macro refresh
 carina --data DIR --decisions DIR index import-company  # once: seed from the company dataset's benchmark bars
@@ -96,6 +98,14 @@ carina sync push company --drive-root-id ID        # fast-forward only (also mac
 carina export staged/macro --out DIR --limit 1000  # parquet to CSV for scratch analysis
 carina export staged/company/daily_bars --out DIR --query "SELECT ... FROM daily_bars WHERE ..."
 ```
+
+A stopped market refresh can be resolved by a reviewer's decision instead of
+interactive commands. `--exclude` drops companies from the run in progress (repeating
+it is harmless). `--accept FILE` replaces `--yes`: the file
+(`{"schema": "carina-refresh-acceptance-1.0", "run_id": ..., "replacements": {"SYMBOL": "<sha256>"}}`)
+names the exact full-history capture approved for each replacement, by the
+`capture_sha256` that `--report` shows. The run promotes only when every replacement
+matches and nothing else needs review; otherwise it stops with `ACCEPTANCE_MISMATCH`.
 
 `carina export` writes each parquet file or dataset folder as `NAME.csv` plus
 `NAME.schema.json` (column types, row counts, sizes and SHA-256 of each part). Dates

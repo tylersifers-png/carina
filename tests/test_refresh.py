@@ -330,3 +330,101 @@ def test_names_accepts_commas_and_spaces_and_rejects_duplicates():
 def test_run_ids_are_path_safe(state):
     with pytest.raises(ValueError, match="Invalid"):
         refresh.run_dir(state, "../escape")
+
+
+def test_exclude_drops_a_failing_company_and_repeats_as_a_no_op(state):
+    value = plan(state)
+    fetch = provider(state)
+    companies = value["plan"]["request"]["companies"]
+    dropped = companies[-1]
+
+    def failing(symbol, start, root, **scope):
+        if symbol == dropped:
+            raise ValueError("delisted")
+        return fetch(symbol, start, root, **scope)
+
+    refresh.collect(state, RUN, failing)
+    assert refresh.inspect(state, RUN)["status"] == "NEEDS_REVIEW"
+    before = dataset.read_table(state / store.STAGED, "daily_bars")
+    excluded = refresh.exclude(state, RUN, [dropped])
+    assert dropped not in excluded["plan"]["request"]["companies"]
+    assert dropped not in excluded["errors"] and excluded["excluded"] == [dropped]
+    assert all(c["symbol"] != dropped for c in excluded["captures"].values())
+    assert refresh.exclude(state, RUN, [dropped]) == excluded
+    with pytest.raises(ValueError, match="outside this run"):
+        refresh.exclude(state, RUN, ["NOTASYMBOL"])
+    assert refresh.inspect(state, RUN)["status"] == "READY"
+    assert refresh.run(
+        state, RUN, through=THROUGH, exclude_symbols=[dropped], fetch=lambda *a, **k: pytest.fail("provider")
+    ) == 0
+    after = dataset.read_table(state / store.STAGED, "daily_bars")
+    kept = lambda frame: frame.loc[frame.symbol == dropped].reset_index(drop=True)  # noqa: E731
+    pd.testing.assert_frame_equal(kept(before), kept(after))
+
+
+def test_exclude_cannot_empty_a_run(state):
+    value = plan(state)
+    with pytest.raises(ValueError, match="at least one company"):
+        refresh.exclude(state, RUN, value["plan"]["request"]["companies"])
+
+
+def replaced_aapl(state):
+    """A run stopped with AAPL's revised full history waiting for acceptance."""
+    fetch = provider(state)
+
+    def revise_history(symbol, frame):
+        if symbol == "AAPL":
+            frame.loc[0, "Close"] += 1.0
+
+    full = full_history(state, revise_history)
+
+    def mixed(sym, start, root, **scope):
+        return (full if sym == "AAPL" else fetch)(sym, start, root, **scope)
+
+    assert refresh.run(state, RUN, through=THROUGH, replace_symbols=["AAPL"], fetch=mixed) == refresh.STOPPED
+    case = next(c for c in refresh.inspect(state, RUN)["cases"] if c["symbol"] == "AAPL")
+    assert case["replacement"] and len(case["capture_sha256"]) == 64
+    return case["capture_sha256"]
+
+
+def write_acceptance(path, replacements, run_id=RUN):
+    path.write_text(json.dumps(dict(schema=refresh.ACCEPTANCE, run_id=run_id, replacements=replacements)))
+    return path
+
+
+def test_accept_promotes_only_the_approved_replacement_capture(state, tmp_path, capsys):
+    sha = replaced_aapl(state)
+    before = head(state)
+    idle = lambda *a, **k: pytest.fail("provider")  # noqa: E731
+    capsys.readouterr()
+
+    wrong = write_acceptance(tmp_path / "wrong.json", {"AAPL": "0" * 64})
+    assert refresh.run(state, RUN, through=THROUGH, accept=wrong, fetch=idle) == refresh.STOPPED
+    assert "ACCEPTANCE_MISMATCH: AAPL" in capsys.readouterr().out and head(state) == before
+
+    extra = write_acceptance(tmp_path / "extra.json", {"AAPL": sha, "MSFT": sha})
+    assert refresh.run(state, RUN, through=THROUGH, accept=extra, fetch=idle) == refresh.STOPPED
+    assert "MSFT: approved replacement is not in this run" in capsys.readouterr().out
+
+    other = write_acceptance(tmp_path / "other.json", {"AAPL": sha}, run_id="other")
+    with pytest.raises(ValueError, match="Invalid acceptance"):
+        refresh.run(state, RUN, through=THROUGH, accept=other, fetch=idle)
+    with pytest.raises(ValueError, match="either --yes or --accept"):
+        refresh.run(state, RUN, through=THROUGH, accept=other, yes=True, fetch=idle)
+
+    right = write_acceptance(tmp_path / "right.json", {"AAPL": sha})
+    assert refresh.run(state, RUN, through=THROUGH, accept=right, fetch=idle) == 0
+    assert head(state) != before
+
+
+def test_report_prints_the_review_without_fetching_or_changing_the_run(state, capsys):
+    with pytest.raises(ValueError, match="No refresh run"):
+        refresh.run(state, RUN, report_only=True)
+    sha = replaced_aapl(state)
+    stage = refresh.stage_file(state, RUN).read_bytes()
+    capsys.readouterr()
+    assert refresh.run(state, RUN, report_only=True, fetch=lambda *a, **k: pytest.fail("provider")) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["run_id"] == RUN and report["market_through"] == THROUGH
+    assert next(c for c in report["cases"] if c["symbol"] == "AAPL")["capture_sha256"] == sha
+    assert refresh.stage_file(state, RUN).read_bytes() == stage
