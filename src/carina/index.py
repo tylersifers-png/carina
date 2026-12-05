@@ -7,8 +7,11 @@ Which series to collect is the caller's decision: the ``benchmarks`` section of
 Each row is one series' bar for one session, valid from ``realtime_start`` until
 ``realtime_end`` (empty while it is the current value). A refresh fetches each
 series' whole history, so a value the provider revises later closes the old row and
-opens a new one: every revision stays visible, as in the macro dataset. Raw responses
-are not kept; their receipts (with SHA-256) are.
+opens a new one: every revision stays visible, as in the macro dataset. The adjusted
+close counts as revised only beyond a relative 1e-5: Yahoo recomputes it on every
+request and it moves by about one part in a million each time, while a real dividend
+or split adjustment moves it by far more. Raw responses are not kept; their receipts
+(with SHA-256) are.
 
 Each series stands alone. A series whose response fails its checks (a missing or
 extra session, an invalid price, a dropped stored session) keeps its stored rows and
@@ -125,12 +128,18 @@ def fetch(symbol: str, start: str, root: Path, through: str):
     return store.market(symbol, start, root, through=through, cache="yfinance_cache_index")
 
 
+EXACT = 1e-12
+# Yahoo recomputes the adjusted close on every request: about 1e-6 relative noise, against
+# at least ~1e-4 for a real dividend adjustment. Below this it is the same value.
+TOLERANCE = {"Adj Close": 1e-5}
+
+
 def same(left: pd.DataFrame, right: pd.DataFrame, fields=FIELDS) -> np.ndarray:
-    """Row-wise equality of ``fields``; floats to a relative 1e-12, NaN equal to NaN."""
+    """Row-wise equality of ``fields``: floats to a relative 1e-12 (``TOLERANCE`` per field), NaN equal to NaN."""
     equal = np.ones(len(left), dtype=bool)
     for column in fields:
         a, b = left[column].to_numpy(dtype="float64"), right[column].to_numpy(dtype="float64")
-        equal &= np.isclose(a, b, rtol=1e-12, atol=0.0, equal_nan=True)
+        equal &= np.isclose(a, b, rtol=TOLERANCE.get(column, EXACT), atol=0.0, equal_nan=True)
     return equal
 
 
