@@ -7,7 +7,7 @@ the decisions.
 
 ## Status
 
-Version 0.8.0 maintains five datasets:
+Version 0.9.0 maintains six datasets:
 
 - **company**: daily market bars from Yahoo Finance for selected companies and
   benchmarks, and selected SEC companyfacts;
@@ -20,7 +20,11 @@ Version 0.8.0 maintains five datasets:
   index-announcement archives and newly discovered announcement pages, kept as
   unreviewed evidence (Carina makes no membership decision); and
 - **macro**: FRED series (with a Federal Reserve download fallback), FINRA margin
-  statistics and the Treasury par yield curve, with every revision kept.
+  statistics and the Treasury par yield curve, with every revision kept; and
+- **Alpaca reference**: a second provider's unadjusted daily bars (consolidated
+  feed) and corporate actions for the collected companies and listed benchmarks,
+  with every revision and every raw HTTP response kept. It is evidence for
+  comparing the other datasets and changes none of them.
 
 The [SEC source archive](docs/SEC_SOURCE_ARCHIVE.md) is independent of the
 curated company tables: it preserves complete responses for reproducible future
@@ -38,6 +42,14 @@ deletion occurs merely by installing this version.
 
 Version 0.3.0 adds a resumable SEC financial refresh intended for a machine
 that can reach `data.sec.gov`.
+
+Version 0.9.0 adds the Alpaca reference dataset (`carina alpaca`). The first
+capture backfills from the configured session; later ones fetch a few sessions of
+overlap, so a provider revision is recorded, and corporate actions in a window of
+process dates around the capture. Alpaca's free plan refuses consolidated data newer
+than 15 minutes, so a capture ends at the latest session completed at least 16
+minutes earlier. It needs `APCA_API_KEY_ID` and `APCA_API_SECRET_KEY`, which are never
+written to the dataset.
 
 Version 0.8.0 is local-only: Carina reads and writes only the directories it is
 given. The Drive client (`carina sync`, `carina drive`) and the hosted refresh
@@ -60,7 +72,7 @@ Every command reads two directories, set by flags or environment variables:
 
 | Flag | Variable | Holds |
 | --- | --- | --- |
-| `--data` | `CARINA_DATA` | `staged/company/`, `staged/index/`, `staged/index-membership-evidence/`, `staged/macro/`, `staged/sec-source/`, `runs/`, `receipts/` |
+| `--data` | `CARINA_DATA` | `staged/company/`, `staged/index/`, `staged/index-membership-evidence/`, `staged/macro/`, `staged/reference/alpaca/`, `staged/sec-source/`, `runs/`, `receipts/` |
 | `--decisions` | `CARINA_DECISIONS` | `collection.json`, `thresholds.json`, `reviews.json` |
 
 The decision files:
@@ -68,7 +80,10 @@ The decision files:
 - `collection.json`: what to collect. Companies (symbol, CIK, name, sector,
   accounting profile, first requested date, and an optional `market_refresh_active`
   flag), benchmarks, configured public index-announcement sources
-  (`index_membership_sources`), and the `macro` plan. A company without the flag is
+  (`index_membership_sources`), the `macro` plan, and the Alpaca reference capture
+  (`alpaca_reference`: `feed`, `bars_start`, `corporate_actions_start`,
+  `overlap_sessions`, `action_lookback_days`, `action_lookahead_days` and
+  `corporate_action_types`). A company without the flag is
   refreshed, as before; `false` keeps its history but stops extending its market
   series.
 - `thresholds.json`: limits for the `financial` and `market` checks.
@@ -86,6 +101,8 @@ carina --data DIR --decisions DIR index refresh    # exit 1 names any benchmark 
 carina --data DIR index verify
 carina --data DIR --decisions DIR index-membership capture --run-id scan-ID
 carina --data DIR index-membership verify
+carina --data DIR --decisions DIR alpaca capture   # needs APCA_API_KEY_ID and APCA_API_SECRET_KEY
+carina --data DIR alpaca verify
 carina --data DIR --decisions DIR sec-source plan --run-id ID --issuer-plan PLAN.json
 carina --data DIR --decisions DIR sec-source capture --run-id ID
 carina --data DIR --decisions DIR sec-source build --run-id ID
@@ -142,6 +159,7 @@ receipts.
 | `quality`, `market_quality`, `audit` | Evidence-bound quality flags and audits |
 | `macro` | Macro series and their revisions |
 | `index` | Benchmark bars and their revisions, apart from the companies |
+| `alpaca` | A second provider's unadjusted daily bars and corporate actions, with revisions and raw responses, as reference evidence |
 | `export` | Parquet files or datasets as exact CSV with a schema file |
 | `settings` | The data and decisions directories, and the decision files |
 
