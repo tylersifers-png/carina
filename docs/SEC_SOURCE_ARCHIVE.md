@@ -94,7 +94,7 @@ byte. Verification resolves the manifest's object entries from the shared store
 and checks their original compressed hashes as well as the source payloads.
 An export with incompatible gzip packaging fails without changing the original.
 The metadata candidate and store must be backed up together. This offline
-format is for evaluation, outside the staged promotion and Drive sync commands.
+format is separate from the staged promotion command.
 
 For new budgeted development runs, set `"shared_objects": true` alongside
 `collection_task` in the issuer plan. Use the task ID as the run ID. Capture
