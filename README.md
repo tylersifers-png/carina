@@ -7,7 +7,7 @@ the decisions.
 
 ## Status
 
-Version 0.5.1 maintains four datasets:
+Version 0.6.0 maintains five datasets:
 
 - **company**: daily market bars from Yahoo Finance for selected companies and
   benchmarks, and selected SEC companyfacts;
@@ -15,7 +15,10 @@ Version 0.5.1 maintains four datasets:
   refreshed apart from the companies, so a company series that fails its checks never
   holds back the benchmarks, and each benchmark promotes or fails on its own;
 - **SEC source archive**: complete, immutable issuer-level Company Facts and
-  submissions responses, including referenced historical submission indexes; and
+  submissions responses, including referenced historical submission indexes;
+- **index membership evidence**: bounded captures of configured official public
+  index-announcement archives and newly discovered announcement pages, kept as
+  unreviewed evidence (Carina makes no membership decision); and
 - **macro**: FRED series (with a Federal Reserve download fallback), FINRA margin
   statistics and the Treasury par yield curve, with every revision kept.
 
@@ -56,13 +59,17 @@ Every command reads two directories, set by flags or environment variables:
 
 | Flag | Variable | Holds |
 | --- | --- | --- |
-| `--data` | `CARINA_DATA` | `staged/company/`, `staged/index/`, `staged/macro/`, `staged/sec-source/`, `runs/`, `receipts/` |
+| `--data` | `CARINA_DATA` | `staged/company/`, `staged/index/`, `staged/index-membership-evidence/`, `staged/macro/`, `staged/sec-source/`, `runs/`, `receipts/` |
 | `--decisions` | `CARINA_DECISIONS` | `collection.json`, `thresholds.json`, `reviews.json` |
 
 The decision files:
 
 - `collection.json`: what to collect. Companies (symbol, CIK, name, sector,
-  accounting profile, first requested date), benchmarks, and the `macro` plan.
+  accounting profile, first requested date, and an optional `market_refresh_active`
+  flag), benchmarks, configured public index-announcement sources
+  (`index_membership_sources`), and the `macro` plan. A company without the flag is
+  refreshed, as before; `false` keeps its history but stops extending its market
+  series.
 - `thresholds.json`: limits for the `financial` and `market` checks.
 - `reviews.json`: `fact_quarantines`, `financial_acknowledgements`,
   `market_acknowledgements` and `market_events`.
@@ -74,6 +81,8 @@ carina --data DIR --decisions DIR macro refresh
 carina --data DIR --decisions DIR index import-company  # once: seed from the company dataset's benchmark bars
 carina --data DIR --decisions DIR index refresh    # exit 1 names any benchmark that failed; the rest promote
 carina --data DIR index verify
+carina --data DIR --decisions DIR index-membership capture --run-id scan-ID
+carina --data DIR index-membership verify
 carina --data DIR --decisions DIR sec-source plan --run-id ID --issuer-plan PLAN.json
 carina --data DIR --decisions DIR sec-source capture --run-id ID
 carina --data DIR --decisions DIR sec-source build --run-id ID
@@ -118,6 +127,7 @@ receipts.
 | `sec_source` | Complete issuer-level SEC source preservation, historical submissions discovery, content-addressed objects and capture vintages |
 | `sec_filings` | Bounded original-filing, XBRL-component and dependency preservation with offline source validation |
 | `sec_taxonomy` | Plans and verifies immutable version-specific XBRL taxonomy dependencies without making collection decisions |
+| `index_membership` | Bounded capture of configured official announcement archives; records source evidence but makes no membership decision |
 | `object_store` | Shared immutable content-addressed source objects with atomic writes and legacy import verification |
 | `financial_normalization` | Offline issuer-level filing fact and statement normalization with reporting-version and availability evidence |
 | `store`, `updates` | Capture, build and verify; selective expansion |

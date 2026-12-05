@@ -25,7 +25,7 @@ import os
 import shutil
 import time
 
-from carina import common as sec, store, updates, dataset, settings
+from carina import common as sec, store, updates, dataset, settings, registry
 
 RUNS = store.RUNS
 RECEIPTS = store.RECEIPTS
@@ -101,9 +101,13 @@ def initialize(root, run_id, *, through=None, symbols=None):
     if current is None:
         raise ValueError("A refresh needs an existing verified staged dataset")
     cutoff = through or store.last_completed(datetime.fromisoformat(sec.now()))
-    chosen = list(symbols) if symbols else current[1]["companies"]
+    chosen = list(symbols) if symbols else registry.refresh_symbols()
     if set(chosen) - set(current[1]["companies"]):
-        raise ValueError("Refresh symbols must already be in the staged dataset")
+        missing = sorted(set(chosen) - set(current[1]["companies"]))
+        raise ValueError(
+            "Active refresh symbols must first be added to the staged dataset: "
+            + ", ".join(missing)
+        )
     req = updates.request(
         chosen,
         add_companies=False,
