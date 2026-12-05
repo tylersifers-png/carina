@@ -23,7 +23,9 @@ A difference beyond its tolerance is a finding. Session coverage, Close, total
 return, splits and dividends are ``review`` findings; Open, High, Low and Volume, which
 legitimately differ with how each provider treats trade conditions, are ``report``.
 The tolerances are the caller's decision: the ``cross_source`` section of
-``thresholds.json``.
+``thresholds.json``. Its optional ``review_from`` date also makes the market review
+raise a ``SOURCE_DISAGREEMENT`` flag for each review finding on or after that date
+(see ``market_quality``); the report itself covers all history either way.
 
     carina crosscheck alpaca --out FILE
 """
@@ -37,6 +39,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from datetime import date
+
 from carina import alpaca, common, dataset, index, settings
 
 SCHEMA = "carina-crosscheck-1.0"
@@ -46,15 +50,51 @@ TOLERANCES = {"close_relative", "close_absolute", "total_return", "price_relativ
 REVIEW = ("SESSION_COVERAGE", "CLOSE", "TOTAL_RETURN", "SPLIT", "DIVIDEND")
 REPORT = ("OPEN", "HIGH", "LOW", "VOLUME")
 PRIMARY = ["symbol", "session_date", "Open", "High", "Low", "Close", "Adj Close", "Volume", "Dividends", "Stock Splits"]
+REVIEW_FROM = "review_from"
 SPLITS = {"forward_splits", "reverse_splits"}
 NO_RENAME = ""
 
 
 def tolerances(content: dict | None = None) -> dict:
     found = dict(settings.thresholds("cross_source") if content is None else content)
-    if set(found) != TOLERANCES or any(not isinstance(v, (int, float)) or v < 0 for v in found.values()):
+    review_from = found.pop(REVIEW_FROM, None)
+    if set(found) != TOLERANCES or any(not isinstance(v, (int, float)) or isinstance(v, bool) or v < 0 for v in found.values()):
         raise ValueError("thresholds.json cross_source needs non-negative: " + ", ".join(sorted(TOLERANCES)))
+    if review_from is not None:
+        try:
+            valid = date.fromisoformat(review_from).isoformat() == review_from
+        except (TypeError, ValueError):
+            valid = False
+        if not valid:
+            raise ValueError("thresholds.json cross_source review_from must be a date (YYYY-MM-DD)")
+        found[REVIEW_FROM] = review_from
     return found
+
+
+def configured() -> dict | None:
+    """The ``cross_source`` tolerances, or None when ``thresholds.json`` has none."""
+    section = settings.load("thresholds.json").get("cross_source")
+    return None if section is None else tolerances(section)
+
+
+def reference(root) -> dict | None:
+    """The verified Alpaca reference under ``root`` (current values), or None if there is none."""
+    root = Path(root).resolve()
+    if not (root / alpaca.STAGED / dataset.MANIFEST).is_file():
+        return None
+    manifest = alpaca.verify(root)
+    bars, actions = alpaca.current(root)
+    return dict(bars=bars, actions=actions, config=manifest["config"], symbols=sorted(set(manifest["symbols"])),
+                through=manifest["through"], manifest_sha256=dataset.manifest_digest(root / alpaca.STAGED))
+
+
+def against(prim: pd.DataFrame, ref: dict, limits: dict) -> tuple[list[dict], dict, dict]:
+    """Findings, values compared per check, and the window, for primary bars against a reference."""
+    config = ref["config"]
+    end = min(prim.session_date.max(), ref["through"])
+    window = dict(bars_start=config["bars_start"], actions_start=config["corporate_actions_start"], end=end)
+    findings, compared = compare(prim, ref["bars"], ref["actions"], limits, **window)
+    return findings, compared, window
 
 
 # --- Inputs -------------------------------------------------------------------------
@@ -132,7 +172,8 @@ def _finding(check, row, primary_value, reference_value, difference, **detail):
     clean = lambda v: None if v is None or (isinstance(v, float) and not np.isfinite(v)) else (round(float(v), 8) if isinstance(v, (float, np.floating, int, np.integer)) and not isinstance(v, bool) else v)
     source = row.get("dataset")
     return dict(check=check, severity=severity, dataset=source if isinstance(source, str) else "", symbol=row["symbol"], session_date=row["session_date"],
-                primary=clean(primary_value), reference=clean(reference_value), difference=clean(difference), **detail)
+                primary=clean(primary_value), reference=clean(reference_value), difference=clean(difference),
+                **{k: clean(v) for k, v in detail.items()})
 
 
 def compare(prim: pd.DataFrame, bars: pd.DataFrame, actions: pd.DataFrame, limits: dict, *, bars_start: str, actions_start: str, end: str) -> tuple[list[dict], dict]:
@@ -233,14 +274,12 @@ def compare(prim: pd.DataFrame, bars: pd.DataFrame, actions: pd.DataFrame, limit
 def report(root=None) -> dict:
     root = Path(root or settings.data()).resolve()
     limits = tolerances()
-    reference = alpaca.verify(root)
-    bars, actions = alpaca.current(root)
-    config = reference["config"]
-    symbols = sorted(set(reference["symbols"]))
-    start = min(config["bars_start"], config["corporate_actions_start"])
-    prim = primary(root, symbols, start)
-    end = min(prim.session_date.max(), reference["through"])
-    findings, compared = compare(prim, bars, actions, limits, bars_start=config["bars_start"], actions_start=config["corporate_actions_start"], end=end)
+    ref = reference(root)
+    if ref is None:
+        raise ValueError("No Alpaca reference dataset: run `carina alpaca capture` first")
+    config = ref["config"]
+    prim = primary(root, ref["symbols"], min(config["bars_start"], config["corporate_actions_start"]))
+    findings, compared, window = against(prim, ref, limits)
     counts = {check: dict(compared=compared[check], findings=sum(f["check"] == check for f in findings)) for check in compared}
     return dict(
         schema=SCHEMA,
@@ -250,11 +289,11 @@ def report(root=None) -> dict:
         inputs={
             "company_manifest_sha256": dataset.manifest_digest(root / COMPANY),
             "index_manifest_sha256": dataset.manifest_digest(root / index.STAGED),
-            "reference_manifest_sha256": dataset.manifest_digest(root / alpaca.STAGED),
+            "reference_manifest_sha256": ref["manifest_sha256"],
         },
-        window=dict(bars_start=config["bars_start"], actions_start=config["corporate_actions_start"], end=end),
+        window=window,
         tolerances=limits,
-        symbols=len(symbols),
+        symbols=len(ref["symbols"]),
         counts=counts,
         review_findings=sum(f["severity"] == "review" for f in findings),
         report_findings=sum(f["severity"] == "report" for f in findings),

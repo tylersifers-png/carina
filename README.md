@@ -43,6 +43,16 @@ deletion occurs merely by installing this version.
 Version 0.3.0 adds a resumable SEC financial refresh intended for a machine
 that can reach `data.sec.gov`.
 
+Version 0.11.0 adds the `SOURCE_DISAGREEMENT` market-review rule. When the
+`cross_source` section of `thresholds.json` has a `review_from` date, the market
+review compares the company dataset with the Alpaca reference in the data directory
+and raises one `REVIEW` flag per value (check, symbol and session) that differs on or
+after that date. It never blocks a promotion; it is decided like any review flag, by
+an entry in `market_acknowledgements` bound to the flag's evidence. A missing or
+unverifiable reference is recorded in the assessment (`source_crosscheck`) and does
+not stop it. The market-quality detector is now `company-market-quality-1.3`, so
+existing assessments are recomputed.
+
 Version 0.10.0 adds `carina crosscheck alpaca`: a JSON report of where the staged
 Yahoo bars, splits and dividends differ from the Alpaca reference beyond the
 tolerances in `thresholds.json` (`cross_source`). It reads the datasets in place and
@@ -98,7 +108,8 @@ The decision files:
   series.
 - `thresholds.json`: limits for the `financial` and `market` checks, and the
   `cross_source` tolerances (`close_relative`, `close_absolute`, `total_return`,
-  `price_relative`, `volume_relative`, `dividend_relative`, `dividend_absolute`).
+  `price_relative`, `volume_relative`, `dividend_relative`, `dividend_absolute`, and
+  optionally `review_from`, the first session the market review flags).
 - `reviews.json`: `fact_quarantines`, `financial_acknowledgements`,
   `market_acknowledgements` and `market_events`.
 
