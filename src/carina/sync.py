@@ -140,6 +140,7 @@ def pull(sync: DriveSync, *, staged: str = STAGED) -> dict:
 DATASETS = {
     "company": "staged/company",
     "macro": "staged/macro",
+    "index": "staged/index",
     "sec-source": "staged/sec-source",
 }
 

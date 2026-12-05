@@ -7,10 +7,13 @@ the decisions.
 
 ## Status
 
-Version 0.4.0 maintains three datasets:
+Version 0.5.0 maintains four datasets:
 
 - **company**: daily market bars from Yahoo Finance for selected companies and
   benchmarks, and selected SEC companyfacts;
+- **index**: daily bars of the benchmark series alone, with every revision kept. It is
+  refreshed apart from the companies, so a company series that fails its checks never
+  holds back the benchmarks, and each benchmark promotes or fails on its own;
 - **SEC source archive**: complete, immutable issuer-level Company Facts and
   submissions responses, including referenced historical submission indexes; and
 - **macro**: FRED series (with a Federal Reserve download fallback), FINRA margin
@@ -46,7 +49,7 @@ Every command reads two directories, set by flags or environment variables:
 
 | Flag | Variable | Holds |
 | --- | --- | --- |
-| `--data` | `CARINA_DATA` | `staged/company/`, `staged/macro/`, `staged/sec-source/`, `runs/`, `receipts/` |
+| `--data` | `CARINA_DATA` | `staged/company/`, `staged/index/`, `staged/macro/`, `staged/sec-source/`, `runs/`, `receipts/` |
 | `--decisions` | `CARINA_DECISIONS` | `collection.json`, `thresholds.json`, `reviews.json` |
 
 The decision files:
@@ -61,6 +64,9 @@ The decision files:
 carina --data DIR --decisions DIR refresh market   # stops for review with exit status 2
 carina --data DIR --decisions DIR refresh sec      # scans submissions, fetches facts only when needed
 carina --data DIR --decisions DIR macro refresh
+carina --data DIR --decisions DIR index import-company  # once: seed from the company dataset's benchmark bars
+carina --data DIR --decisions DIR index refresh    # exit 1 names any benchmark that failed; the rest promote
+carina --data DIR index verify
 carina --data DIR --decisions DIR sec-source plan --run-id ID --issuer-plan PLAN.json
 carina --data DIR --decisions DIR sec-source capture --run-id ID
 carina --data DIR --decisions DIR sec-source build --run-id ID
@@ -70,7 +76,7 @@ carina --data DIR --decisions DIR sec-filings build --run-id ID
 carina sec-taxonomy propose STAGE2_CANDIDATE proposal.json
 carina sec-normalize build STAGE2_CANDIDATE OUTPUT
 carina --data DIR verify
-carina sync push company --drive-root-id ID        # fast-forward only
+carina sync push company --drive-root-id ID        # fast-forward only (also macro, index, sec-source)
 carina export staged/macro --out DIR --limit 1000  # parquet to CSV for scratch analysis
 carina export staged/company/daily_bars --out DIR --query "SELECT ... FROM daily_bars WHERE ..."
 ```
@@ -110,6 +116,7 @@ receipts.
 | `fundamentals`, `registry`, `profiles` | SEC fact normalization, company identity, accounting profiles |
 | `quality`, `market_quality`, `audit` | Evidence-bound quality flags and audits |
 | `macro` | Macro series and their revisions |
+| `index` | Benchmark bars and their revisions, apart from the companies |
 | `sync`, `drive` | Fast-forward-only Drive sync by lineage; the narrow Drive client |
 | `export` | Parquet files or datasets as exact CSV with a schema file |
 | `settings` | The data and decisions directories, and the decision files |

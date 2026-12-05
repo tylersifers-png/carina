@@ -421,10 +421,10 @@ def run_path(root, bundle):
     return path_for(root, RUNS + "/" + sec.identity(bundle))
 
 
-def market(symbol, start, root, *, through=None):
+def market(symbol, start, root, *, through=None, cache="yfinance_cache"):
     import yfinance as yf
 
-    yf.set_tz_cache_location(str(root / "yfinance_cache"))
+    yf.set_tz_cache_location(str(root / cache))
     requested = sec.now()
     latest = last_completed(datetime.fromisoformat(requested))
     end = through if through is not None else latest
