@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import gzip
 import os
+from pathlib import Path
 
 import pytest
 
@@ -78,3 +79,60 @@ def test_symlink_store_and_legacy_paths_are_rejected(tmp_path):
         SharedObjectStore(tmp_path / "shared").import_legacy(
             alias, sec.digest(b"payload")
         )
+
+
+def test_mapped_legacy_object_is_read_only_and_preferred_on_canonical_miss(tmp_path):
+    raw = b"mapped legacy payload"
+    digest = sec.digest(raw)
+    legacy = tmp_path / "legacy.gz"
+    legacy_bytes = gzip.compress(raw, compresslevel=6, mtime=0)
+    legacy.write_bytes(legacy_bytes)
+    store = SharedObjectStore(tmp_path / "shared", legacy_objects={digest: legacy})
+
+    reference = store.put(raw)
+
+    assert reference.compressed_bytes == len(legacy_bytes)
+    assert store.read(digest) == raw
+    assert store.read_compressed(digest) == legacy_bytes
+    assert store.verify(reference)["compressed_bytes"] == len(legacy_bytes)
+    assert not store.path(digest).exists()
+    assert legacy.read_bytes() == legacy_bytes
+
+
+def test_mapped_legacy_object_failures_and_canonical_precedence(tmp_path):
+    raw = b"verified payload"
+    digest = sec.digest(raw)
+    legacy = tmp_path / "legacy.gz"
+    legacy.write_bytes(gzip.compress(b"corrupt payload", mtime=0))
+    shared_root = tmp_path / "shared"
+    store = SharedObjectStore(shared_root, legacy_objects={digest: legacy})
+
+    with pytest.raises(ObjectStoreError, match="hash mismatch"):
+        store.read(digest)
+
+    canonical_store = SharedObjectStore(shared_root)
+    canonical_store.put(raw)
+    canonical_with_mapping = SharedObjectStore(
+        shared_root, legacy_objects={digest: legacy}
+    )
+    assert canonical_with_mapping.read(digest) == raw
+
+
+def test_mapped_legacy_paths_must_be_absolute_and_symlink_free(tmp_path):
+    raw = b"mapped path"
+    digest = sec.digest(raw)
+    relative = Path("legacy.gz")
+    with pytest.raises(ObjectStoreError, match="absolute"):
+        SharedObjectStore(tmp_path / "shared", legacy_objects={digest: relative})
+
+    target = tmp_path / "target.gz"
+    target.write_bytes(gzip.compress(raw, mtime=0))
+    alias = tmp_path / "alias.gz"
+    alias.symlink_to(target)
+    with pytest.raises(ObjectStoreError, match="symlink"):
+        SharedObjectStore(tmp_path / "shared", legacy_objects={digest: alias})
+
+    missing = tmp_path / "missing.gz"
+    store = SharedObjectStore(tmp_path / "shared", legacy_objects={digest: missing})
+    with pytest.raises(ObjectStoreError, match="missing"):
+        store.read(digest)

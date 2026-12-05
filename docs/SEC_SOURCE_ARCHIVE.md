@@ -83,6 +83,58 @@ layout and verification behavior until the caller separately authorizes a
 migration, validates a resolver against all accepted manifests, and authorizes
 cutover. Installing Carina therefore creates no store and performs no migration.
 
+For offline evaluation, export a metadata-only Stage 1 candidate and verify it
+with an explicitly supplied shared store:
+
+```text
+carina sec-source export-shared-candidate LEGACY NEW --shared-root SHARED
+carina sec-source verify NEW --shared-root SHARED
+```
+
+Use separate paths for the legacy archive, new candidate, and store. The export
+keeps the original manifest, retrievals, attempts, and other metadata byte for
+byte. Verification resolves the manifest's object entries from the shared store
+and checks their original compressed hashes as well as the source payloads.
+An export with incompatible gzip packaging fails without changing the original.
+The metadata candidate and store must be backed up together. This offline
+format is for evaluation, outside the staged promotion and Drive sync commands.
+
+For new budgeted development runs, set `"shared_objects": true` alongside
+`collection_task` in the issuer plan. Use the task ID as the run ID. Capture
+writes payloads under `DATA/sec-source-payloads/` and records each retrieval
+in the run state. Builds keep only metadata in the candidate and bind the shared
+payloads through their manifest. Verify the candidate with
+`--shared-root DATA/sec-source-payloads`. Back up the store, candidate, run
+state, and request ledger together while capture is idle. The shared layout
+requires an explicit migration for existing staged archives.
+
+To validate incremental capture, add a `refresh_baseline` to a new shared
+issuer plan with its candidate `path` relative to the data root,
+`manifest_sha256`, and `reconcile_after_days`. Capture scans submissions
+first, reuses a verified index when its descriptor is unchanged, and inspects
+changed indexes before deciding whether to refresh Company Facts. Changed
+financial filing metadata, changed index bytes, or the reconciliation interval
+trigger a refresh. Candidate manifests retain the baseline lineage and original
+retrievals. Reuse decisions reference prior receipt IDs.
+
+For an approval covering multiple batches, supply the same
+`collection_scope_ciks` allowlist and `collection_task` in each batch plan.
+The scope hash binds the entire sorted allowlist and each run's eligible CIKs
+must be a subset. Run IDs identify individual batches. Keep all batches in
+the same data root so the SQLite ledger charges every request and reserves
+compressed bytes before publishing a new object. Identical objects reserve
+space once per task. An interrupted write keeps its reservation, and a
+completed run freezes its budget audit so a later batch cannot change its
+candidate on replay.
+
+Callers of the Python `capture`, `build`, and `verify` APIs can supply the
+same read-only `legacy_objects` mapping of uncompressed SHA-256 values to
+absolute paths of retained gzip objects. The shared store prefers its
+canonical object and resolves a matching legacy object in place on a miss.
+The candidate still binds the gzip bytes through its manifest. Keep the
+mapping and referenced objects available for verification. The task's
+compressed-byte allowance is reserved only for newly written payloads.
+
 ## Point-in-time boundary
 
 A retrieval timestamp proves when Carina obtained a response. It does not prove
