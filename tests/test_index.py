@@ -3,7 +3,7 @@ import json
 import pandas as pd
 import pytest
 
-from carina import common as sec, dataset, index, settings, sync
+from carina import common as sec, dataset, index, settings
 
 START, THROUGH = "2026-11-23", "2026-12-04"
 NEXT = "2026-12-07"
@@ -177,8 +177,8 @@ def test_verify_detects_tampering(tmp_path, decisions):
         index.verify(tmp_path)
 
 
-def test_the_index_dataset_is_a_sync_target_and_a_command():
+def test_the_index_dataset_is_a_command():
     from carina import cli
 
-    assert sync.DATASETS["index"] == index.STAGED
     assert "index" in cli.COMMANDS
+    assert not {"sync", "drive"} & set(cli.COMMANDS)

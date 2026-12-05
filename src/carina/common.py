@@ -1,7 +1,7 @@
 """Shared helpers for company collection and store code.
 
-Generic digests, atomic writes, HTTP fetch with retry, the capture-bundle protocol,
-and Drive upload checks. Capture-bundle callers pass their own validator and base."""
+Generic digests, atomic writes, HTTP fetch with retry and the capture-bundle protocol.
+Capture-bundle callers pass their own validator and base."""
 
 from __future__ import annotations
 
@@ -250,60 +250,6 @@ def load(
     if len(raw) > max_bundle or not decoder.eof or decoder.unused_data:
         raise ValueError("Invalid/oversized compressed SEC capture")
     return validator(json.loads(raw))
-
-
-def connect(root):
-    from googleapiclient.discovery import build
-    from carina.drive import DriveSync, DriveClient, build_credentials_from_env
-
-    return DriveSync(
-        DriveClient(
-            build(
-                "drive",
-                "v3",
-                credentials=build_credentials_from_env(),
-                cache_discovery=False,
-            )
-        ),
-        os.environ["DRIVE_PROJECT_FOLDER_ID"],
-        root,
-        {"state"},
-    )
-
-
-def upload_checked(sync, relative):
-    from carina.drive import file_md5, DriveSyncError
-
-    local = sync.local_root / relative
-    before = sync._resolve_remote(sync._validated(relative), create_folders=False)
-    if before and (before.is_folder or before.md5_checksum != file_md5(local)):
-        raise DriveSyncError("Refusing to change existing SEC archive bytes")
-    sync.upload(relative)
-    remote = sync._resolve_remote(sync._validated(relative), create_folders=False)
-    if remote.md5_checksum != file_md5(local):
-        raise DriveSyncError("SEC upload MD5 mismatch")
-    with tempfile.TemporaryDirectory() as temp:
-        restored = Path(temp) / "readback"
-        sync.client.download_file(remote.id, restored)
-        if digest(restored.read_bytes()) != digest(local.read_bytes()):
-            raise DriveSyncError("SEC upload SHA-256 readback mismatch")
-    return {
-        "name": local.name,
-        "id": remote.id,
-        "sha256": digest(local.read_bytes()),
-        "bytes": local.stat().st_size,
-    }
-
-
-def stage(sync, piece, *, base, max_parts=MAX_PARTS):
-    piece_valid(piece, max_parts=max_parts)
-    path = (
-        folder(sync.local_root, piece["bundle_sha256"], base)
-        / f"part_{piece['index']:02}.json"
-    )
-    write(path, encoded(piece))
-    upload_checked(sync, str(path.relative_to(sync.local_root)))
-    print(f"Verified SEC piece {piece['index']+1}/{piece['total']}", flush=True)
 
 
 def last_completed(cutoff):

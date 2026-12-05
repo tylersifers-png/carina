@@ -7,7 +7,7 @@ the decisions.
 
 ## Status
 
-Version 0.7.0 maintains five datasets:
+Version 0.8.0 maintains five datasets:
 
 - **company**: daily market bars from Yahoo Finance for selected companies and
   benchmarks, and selected SEC companyfacts;
@@ -37,10 +37,11 @@ explicit; existing run-local archives remain readable and no migration or
 deletion occurs merely by installing this version.
 
 Version 0.3.0 adds a resumable SEC financial refresh intended for a machine
-that can reach `data.sec.gov`. The manually started workflow in `.github/workflows/refresh.yml`
-is a backup that refreshes the macro series and, optionally, the market bars, then pushes
-the datasets to Drive; it has no schedule, so it never overlaps a scheduled local refresh.
-Hosted workflows do not refresh SEC financial facts.
+that can reach `data.sec.gov`.
+
+Version 0.8.0 is local-only: Carina reads and writes only the directories it is
+given. The Drive client (`carina sync`, `carina drive`) and the hosted refresh
+workflow are removed; copying the data directory elsewhere is the caller's job.
 
 Planned next:
 
@@ -94,7 +95,6 @@ carina --data DIR --decisions DIR sec-filings build --run-id ID
 carina sec-taxonomy propose STAGE2_CANDIDATE proposal.json
 carina sec-normalize build STAGE2_CANDIDATE OUTPUT
 carina --data DIR verify
-carina sync push company --drive-root-id ID        # fast-forward only (also macro, index, sec-source)
 carina export staged/macro --out DIR --limit 1000  # parquet to CSV for scratch analysis
 carina export staged/company/daily_bars --out DIR --query "SELECT ... FROM daily_bars WHERE ..."
 ```
@@ -121,9 +121,6 @@ Rows come back in no fixed order unless the query says `ORDER BY`. The query run
 memory and can read only the source files; it cannot write files, attach databases,
 install extensions or change settings. The schema file records the query text.
 
-Drive access uses `GOOGLE_SERVICE_ACCOUNT_JSON` when set, otherwise
-`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `GOOGLE_REFRESH_TOKEN`. A service
-account cannot create files in a personal Google Drive, only update existing ones.
 SEC refreshes require `SEC_CONTACT_EMAIL`; it is included in the declared
 User-Agent for fair-access identification and is not retained in datasets or
 receipts.
@@ -145,7 +142,6 @@ receipts.
 | `quality`, `market_quality`, `audit` | Evidence-bound quality flags and audits |
 | `macro` | Macro series and their revisions |
 | `index` | Benchmark bars and their revisions, apart from the companies |
-| `sync`, `drive` | Fast-forward-only Drive sync by lineage; the narrow Drive client |
 | `export` | Parquet files or datasets as exact CSV with a schema file |
 | `settings` | The data and decisions directories, and the decision files |
 
