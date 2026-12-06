@@ -36,6 +36,7 @@ REVIEW_KINDS = (
     "financial_acknowledgements",
     "market_acknowledgements",
     "market_events",
+    "market_corrections",
 )
 
 _paths: dict[str, Path] = {}

@@ -14,7 +14,7 @@ import re
 import tempfile
 import time
 
-from carina import common as sec, dataset, settings
+from carina import common as sec, dataset, market_corrections, settings
 from carina.common import PARAMETERS, last_completed, receipt_valid
 from carina import fundamentals as norm
 from carina.registry import (
@@ -24,6 +24,8 @@ from carina.registry import (
     company,
     metrics_for,
     applicability,
+    market_only,
+    predecessor_ciks,
 )
 
 SCHEMA = "company-current-v1.0"
@@ -212,6 +214,63 @@ def bind_validation(manifest):
     return manifest
 
 
+SEC_ITEM_FIELDS = {"facts", "filings", "receipts", "projection_sha256", "issuer_metadata"}
+
+
+def _validate_sec_source(symbol, item, cik, *, own):
+    """Check one registrant's projected SEC capture for ``symbol``.
+
+    ``own`` is the company's current registrant; a predecessor's submissions may
+    no longer list the ticker.
+    """
+    facts = item["facts"]
+    identity = item["issuer_metadata"]
+    if (
+        int(identity["cik"]) != cik
+        or not identity["name"]
+        or (own and identity["tickers"] and symbol not in identity["tickers"])
+    ):
+        raise ValueError("SEC submissions issuer/ticker mismatch")
+    if int(facts["cik"]) != cik or not facts.get("facts"):
+        raise ValueError("SEC identity mismatch or empty facts")
+    wanted = {
+        (ns, tag)
+        for _, _, tags in metrics_for(symbol).values()
+        for ns, tag, _ in tags
+    }
+    if any(
+        (ns, tag) not in wanted
+        for ns, tags in facts["facts"].items()
+        for tag in tags
+    ):
+        raise ValueError("Unexpected SEC fact outside selected profile")
+    if item["projection_sha256"] != sec.digest(sec.encoded(facts)):
+        raise ValueError("SEC projection checksum mismatch")
+    for key, endpoint in (
+        ("facts", "api/xbrl/companyfacts"),
+        ("submissions", "submissions"),
+    ):
+        r = item["receipts"][key]
+        url = f"https://data.sec.gov/{endpoint}/CIK{cik:010d}.json"
+        if r["source_url"] != url or r["http_status"] != 200:
+            raise ValueError("SEC receipt URL/status mismatch")
+        sec.identity(r["sha256"])
+        a, b = [
+            datetime.fromisoformat(r[k]) for k in ("requested_at", "retrieved_at")
+        ]
+        if (
+            a.tzinfo is None
+            or b.tzinfo is None
+            or not a <= b <= datetime.now(timezone.utc)
+        ):
+            raise ValueError("Invalid source receipt time")
+    accessions = [r["accessionNumber"] for r in item["filings"]]
+    if len(accessions) != len(set(accessions)) or any(
+        r["form"] not in FINANCIAL_FORMS for r in item["filings"]
+    ):
+        raise ValueError("Invalid financial filing projection")
+
+
 def validate(content):
     if content.get("schema") == "company-update-v1.1":
         from carina.updates import validate_capture
@@ -229,60 +288,17 @@ def validate(content):
         raise ValueError("Invalid collection timestamp")
     for symbol, item in content["companies"].items():
         spec = company(symbol)
-        if set(item) != {
-            "facts",
-            "filings",
-            "receipts",
-            "projection_sha256",
-            "issuer_metadata",
-        }:
+        if set(item) - {"predecessors"} != SEC_ITEM_FIELDS:
             raise ValueError("Unexpected company projection fields")
-        facts = item["facts"]
-        identity = item["issuer_metadata"]
-        if (
-            int(identity["cik"]) != spec["issuer_cik"]
-            or not identity["name"]
-            or (identity["tickers"] and symbol not in identity["tickers"])
-        ):
-            raise ValueError("SEC submissions issuer/ticker mismatch")
-        if int(facts["cik"]) != spec["issuer_cik"] or not facts.get("facts"):
-            raise ValueError("SEC identity mismatch or empty facts")
-        wanted = {
-            (ns, tag)
-            for _, _, tags in metrics_for(symbol).values()
-            for ns, tag, _ in tags
-        }
-        if any(
-            (ns, tag) not in wanted
-            for ns, tags in facts["facts"].items()
-            for tag in tags
-        ):
-            raise ValueError("Unexpected SEC fact outside selected profile")
-        if item["projection_sha256"] != sec.digest(sec.encoded(facts)):
-            raise ValueError("SEC projection checksum mismatch")
-        for key, endpoint in (
-            ("facts", "api/xbrl/companyfacts"),
-            ("submissions", "submissions"),
-        ):
-            r = item["receipts"][key]
-            url = f"https://data.sec.gov/{endpoint}/CIK{spec['issuer_cik']:010d}.json"
-            if r["source_url"] != url or r["http_status"] != 200:
-                raise ValueError("SEC receipt URL/status mismatch")
-            sec.identity(r["sha256"])
-            a, b = [
-                datetime.fromisoformat(r[k]) for k in ("requested_at", "retrieved_at")
-            ]
-            if (
-                a.tzinfo is None
-                or b.tzinfo is None
-                or not a <= b <= datetime.now(timezone.utc)
-            ):
-                raise ValueError("Invalid source receipt time")
-        accessions = [r["accessionNumber"] for r in item["filings"]]
-        if len(accessions) != len(set(accessions)) or any(
-            r["form"] not in FINANCIAL_FORMS for r in item["filings"]
-        ):
-            raise ValueError("Invalid financial filing projection")
+        _validate_sec_source(symbol, item, spec["issuer_cik"], own=True)
+        predecessors = item.get("predecessors", {})
+        allowed = {f"{cik:010d}" for cik in predecessor_ciks(symbol)}
+        if not isinstance(predecessors, dict) or set(predecessors) - allowed:
+            raise ValueError("Unexpected predecessor SEC capture: " + symbol)
+        for cik, block in predecessors.items():
+            if not isinstance(block, dict) or set(block) != SEC_ITEM_FIELDS:
+                raise ValueError("Unexpected company projection fields")
+            _validate_sec_source(symbol, block, int(cik), own=False)
     return content
 
 
@@ -318,16 +334,17 @@ SEC_ENDPOINTS = {
 
 
 def fetch_sec_json(
-    symbol, key, *, user_agent=None, attempt_audit=None, fetch=None
+    symbol, key, *, user_agent=None, attempt_audit=None, fetch=None, cik=None
 ):
-    """Fetch and validate one SEC JSON response without writing its payload."""
+    """Fetch and validate one SEC JSON response without writing its payload.
+
+    ``cik`` selects one of the company's predecessor registrants; by default the
+    current registrant is fetched.
+    """
     if key not in SEC_ENDPOINTS:
         raise ValueError("Unknown SEC endpoint")
-    spec = company(symbol)
-    url = (
-        f"https://data.sec.gov/{SEC_ENDPOINTS[key]}/"
-        f"CIK{spec['issuer_cik']:010d}.json"
-    )
+    cik = _registrant(symbol, cik)
+    url = f"https://data.sec.gov/{SEC_ENDPOINTS[key]}/CIK{cik:010d}.json"
     raw, attempts = (fetch or sec.fetch)(
         url, user_agent or sec_user_agent(), max_body=32 * 1024 * 1024
     )
@@ -346,12 +363,21 @@ def fetch_sec_json(
     return source, receipt, raw
 
 
-def project_submissions(symbol, source):
+def _registrant(symbol, cik=None):
+    """The current registrant's CIK, or a configured predecessor's."""
+    if cik is None:
+        return company(symbol)["issuer_cik"]
+    if cik not in predecessor_ciks(symbol):
+        raise ValueError(f"CIK {cik} is not a predecessor of {symbol}")
+    return cik
+
+
+def project_submissions(symbol, source, cik=None):
     """Retain issuer identity and the selected recent financial filing list."""
-    spec = company(symbol)
+    own = cik is None
     identity = {k: source[k] for k in ("cik", "name", "tickers")}
-    if int(identity["cik"]) != spec["issuer_cik"] or (
-        identity["tickers"] and symbol not in identity["tickers"]
+    if int(identity["cik"]) != _registrant(symbol, cik) or (
+        own and identity["tickers"] and symbol not in identity["tickers"]
     ):
         raise ValueError("SEC submissions issuer/ticker mismatch")
     filings = [
@@ -362,10 +388,9 @@ def project_submissions(symbol, source):
     return identity, filings
 
 
-def project_companyfacts(symbol, source):
+def project_companyfacts(symbol, source, cik=None):
     """Keep only the configured fact tags from a companyfacts response."""
-    spec = company(symbol)
-    if int(source.get("cik", -1)) != spec["issuer_cik"]:
+    if int(source.get("cik", -1)) != _registrant(symbol, cik):
         raise ValueError("SEC companyfacts issuer mismatch")
     wanted = {
         (ns, tag) for _, _, tags in metrics_for(symbol).values() for ns, tag, _ in tags
@@ -382,27 +407,54 @@ def project_companyfacts(symbol, source):
     return projection
 
 
-def collect_company(path, symbol, *, user_agent=None, attempt_audit=None):
-    agent = user_agent or sec_user_agent()
+def _collect_registrant(path, symbol, agent, attempt_audit, cik=None):
     item = dict(receipts={})
     source = {}
+    prefix = symbol if cik is None else f"{symbol}_CIK{cik:010d}"
     for key in ("facts", "submissions"):
         value, receipt, raw = fetch_sec_json(
             symbol,
             key,
             user_agent=agent,
             attempt_audit=attempt_audit,
+            cik=cik,
         )
-        sec.write(path / (symbol + "_" + key + ".json"), raw)
+        sec.write(path / (prefix + "_" + key + ".json"), raw)
         source[key] = value
         item["receipts"][key] = receipt
         time.sleep(1)
     item["issuer_metadata"], item["filings"] = project_submissions(
-        symbol, source["submissions"]
+        symbol, source["submissions"], cik
     )
-    item["facts"] = project_companyfacts(symbol, source["facts"])
+    item["facts"] = project_companyfacts(symbol, source["facts"], cik)
     item["projection_sha256"] = sec.digest(sec.encoded(item["facts"]))
     return item
+
+
+def collect_company(path, symbol, *, user_agent=None, attempt_audit=None):
+    """Capture a company's SEC data, and its predecessor registrants' when configured."""
+    agent = user_agent or sec_user_agent()
+    item = _collect_registrant(path, symbol, agent, attempt_audit)
+    predecessors = {
+        f"{cik:010d}": _collect_registrant(path, symbol, agent, attempt_audit, cik)
+        for cik in predecessor_ciks(symbol)
+    }
+    if predecessors:
+        item["predecessors"] = predecessors
+    return item
+
+
+def sec_sources(item):
+    """Each registrant's (facts, filings, facts receipt): the current one first."""
+    yield item["facts"], item["filings"], item["receipts"]["facts"]
+    for cik in sorted(item.get("predecessors", {})):
+        block = item["predecessors"][cik]
+        yield block["facts"], block["filings"], block["receipts"]["facts"]
+
+
+def all_filings(item):
+    """The current registrant's financial filings, then each predecessor's."""
+    return [row for _, filings, _ in sec_sources(item) for row in filings]
 
 
 def collect(root, symbols, run, **controls):
@@ -424,7 +476,12 @@ def rejection_observations(symbol, issues, item):
 
 def sec_receipts(item, collected_at):
     """What is kept of one company's SEC capture: its receipts, not its payload."""
-    return dict(collected_at=collected_at, receipts=item["receipts"])
+    kept = dict(collected_at=collected_at, receipts=item["receipts"])
+    if item.get("predecessors"):
+        kept["predecessor_receipts"] = {
+            cik: block["receipts"] for cik, block in sorted(item["predecessors"].items())
+        }
+    return kept
 
 
 def run_path(root, bundle):
@@ -533,6 +590,7 @@ def validate_market(raw, receipt, *, expected_start=None, expected_end=None):
     if set(frame.columns) not in (expected_columns, expected_columns | optional):
         raise ValueError("Unexpected market columns: " + symbol)
     frame.insert(0, "session_date", frame.Date.astype(str).str[:10])
+    corrections = market_corrections.apply(frame, symbol)
     expected = xcals.get_calendar("XNYS", start=start, end=end).sessions.strftime(
         "%Y-%m-%d"
     )
@@ -586,6 +644,7 @@ def validate_market(raw, receipt, *, expected_start=None, expected_end=None):
         dividend_events=int((frame.Dividends != 0).sum()),
         split_events=int((frame["Stock Splits"] != 0).sum()),
         capital_gain_events=capital_gain_events,
+        corrected_fields=corrections,
     )
 
 
@@ -758,9 +817,13 @@ def verify_local(path, manifest, *, require_all_benchmarks=False):
             "financial_latest",
         )
     }
+    companies = tables["companies"]
+    primary = companies.loc[~companies.symbol.map(market_only).astype(bool)]
     if (
-        set(tables["companies"].symbol) != set(manifest["companies"])
-        or tables["companies"].issuer_id.duplicated().any()
+        set(companies.symbol) != set(manifest["companies"])
+        or primary.issuer_id.duplicated().any()
+        # Every extra share-class listing belongs to an issuer held in full.
+        or not set(companies.issuer_id) <= set(primary.issuer_id)
         or tables["securities"].security_id.duplicated().any()
         or set(tables["daily_bars"].symbol)
         != set(manifest["companies"]) | set(manifest["benchmarks"])
