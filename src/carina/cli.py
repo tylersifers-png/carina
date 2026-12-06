@@ -8,6 +8,8 @@ Commands:
     sec-filings ...         preserve bounded original financial filings
     sec-taxonomy ...        plan and verify XBRL taxonomy dependencies
     sec-normalize ...       build and query offline filing-level financial facts
+    share-classes capture|verify
+                            capture cover-page share counts by share class from filings
     index-membership capture|verify
                             capture and verify official index announcements (evidence only)
     collect | build | verify  capture SEC facts and new companies, build, verify
@@ -68,6 +70,12 @@ def _alpaca(argv):
     from carina import alpaca
 
     return alpaca.main(argv)
+
+
+def _share_classes(argv):
+    from carina import share_classes
+
+    return share_classes.main(argv)
 
 
 def _crosscheck(argv):
@@ -136,6 +144,7 @@ COMMANDS = {
     "sec-filings": _sec_filings,
     "sec-taxonomy": _sec_taxonomy,
     "sec-normalize": _sec_normalize,
+    "share-classes": _share_classes,
     "index-membership": _index_membership,
 }
 

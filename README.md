@@ -7,7 +7,7 @@ the decisions.
 
 ## Status
 
-Version 0.9.0 maintains six datasets:
+Version 0.13.0 maintains seven datasets:
 
 - **company**: daily market bars from Yahoo Finance for selected companies and
   benchmarks, and selected SEC companyfacts;
@@ -24,7 +24,10 @@ Version 0.9.0 maintains six datasets:
 - **Alpaca reference**: a second provider's unadjusted daily bars (consolidated
   feed) and corporate actions for the collected companies and listed benchmarks,
   with every revision and every raw HTTP response kept. It is evidence for
-  comparing the other datasets and changes none of them.
+  comparing the other datasets and changes none of them; and
+- **share classes**: SEC cover-page share counts by share class, from each
+  periodic filing's XBRL instance, for issuers whose company facts hold no
+  count because they report one per class.
 
 The [SEC source archive](docs/SEC_SOURCE_ARCHIVE.md) is independent of the
 curated company tables: it preserves complete responses for reproducible future
@@ -42,6 +45,19 @@ deletion occurs merely by installing this version.
 
 Version 0.3.0 adds a resumable SEC financial refresh intended for a machine
 that can reach `data.sec.gov`.
+
+Version 0.13.0 adds the share-class dataset (`carina share-classes capture|verify`,
+`staged/share-classes/`). SEC company facts keep only facts without dimensions, so an
+issuer that reports its cover-page share count once per class (on the class-of-stock
+axis) has no count there at all. The capture reads each configured issuer's periodic
+filings from SEC submissions, finds the XBRL instance through the filing index (the
+`EX-101.INS` document, or the extracted instance of an inline filing), and keeps every
+cover-page share-count fact of the registrant with its date and dimensions, as written.
+Carina does not add classes together or convert between them; that is the caller's
+decision. Each filing is read once; a filing whose download fails is tried again next
+time. The capture keeps one receipt per request (URL, status, size and SHA-256) but
+not the response bodies: SEC archive documents do not change once filed, so a fact can
+be checked by fetching its `instance_url` again. It needs `SEC_CONTACT_EMAIL`.
 
 Version 0.11.0 adds the `SOURCE_DISAGREEMENT` market-review rule. When the
 `cross_source` section of `thresholds.json` has a `review_from` date, the market
@@ -92,7 +108,7 @@ Every command reads two directories, set by flags or environment variables:
 
 | Flag | Variable | Holds |
 | --- | --- | --- |
-| `--data` | `CARINA_DATA` | `staged/company/`, `staged/index/`, `staged/index-membership-evidence/`, `staged/macro/`, `staged/reference/alpaca/`, `staged/sec-source/`, `runs/`, `receipts/` |
+| `--data` | `CARINA_DATA` | `staged/company/`, `staged/index/`, `staged/index-membership-evidence/`, `staged/macro/`, `staged/reference/alpaca/`, `staged/sec-source/`, `staged/share-classes/`, `runs/`, `receipts/` |
 | `--decisions` | `CARINA_DECISIONS` | `collection.json`, `thresholds.json`, `reviews.json` |
 
 The decision files:
@@ -103,7 +119,9 @@ The decision files:
   (`index_membership_sources`), the `macro` plan, and the Alpaca reference capture
   (`alpaca_reference`: `feed`, `bars_start`, `corporate_actions_start`,
   `overlap_sessions`, `action_lookback_days`, `action_lookahead_days` and
-  `corporate_action_types`). A company without the flag is
+  `corporate_action_types`), and the share-class capture (`share_classes`: the
+  company `symbols` to read, `first_filed` and the periodic `forms`; each symbol's
+  CIK and `predecessor_ciks` come from its company row). A company without the flag is
   refreshed, as before; `false` keeps its history but stops extending its market
   series.
   - `market_only: true` marks an extra share class of an issuer already held in
