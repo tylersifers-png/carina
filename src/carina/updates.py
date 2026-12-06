@@ -12,7 +12,7 @@ import shutil
 import time
 
 from carina import quality
-from carina import market_quality
+from carina import market_corrections, market_quality
 from carina import store
 from carina import common as sec, dataset
 from carina import fundamentals as norm
@@ -23,6 +23,8 @@ from carina.registry import (
     metrics_for,
     applicability,
     quarantines_for,
+    financial_symbols,
+    market_only,
 )
 
 SCHEMA = "company-update-v1.1"
@@ -325,7 +327,7 @@ def operations(plan):
         for task in markets.values():
             task["through"] = cutoff
     return dict(
-        sec_companies=new + financial_existing,
+        sec_companies=financial_symbols(new + financial_existing),
         new_companies=new,
         market=markets,
     )
@@ -539,22 +541,31 @@ def market_coverage(frame):
         invalid_rows=0,
         dividend_events=int((frame.Dividends != 0).sum()),
         split_events=int((frame["Stock Splits"] != 0).sum()),
+        corrected_fields=(
+            market_corrections.recorded(frame, frame.symbol.iloc[0]) if len(frame) else []
+        ),
     )
 
 
 def normalize_company(symbol, item):
-    _, canonical, _, issues = norm.normalize(
-        item["facts"],
-        item["filings"],
-        item["receipts"]["facts"],
-        metrics=metrics_for(symbol),
-    )
+    """Normalize the company's SEC facts, each registrant against its own receipt.
+
+    A predecessor registrant's facts keep their own source hash and fact ids, and
+    take the current issuer id with the rest.
+    """
+    canonical, issues = [], []
+    for facts, filings, receipt in store.sec_sources(item):
+        _, rows, _, problems = norm.normalize(
+            facts, filings, receipt, metrics=metrics_for(symbol)
+        )
+        canonical.extend(rows)
+        issues.extend(problems)
     if not canonical or any(r["status"] != "REPORTED" for r in canonical):
         raise ValueError("Missing/conflicting normalized financials: " + symbol)
     canonical, issues = norm.quarantine_facts(
         canonical, issues, quarantines_for(symbol)
     )
-    for rows in (canonical, item["filings"], issues):
+    for rows in (canonical, store.all_filings(item), issues):
         for row in rows:
             row.update(symbol=symbol, issuer_id=company(symbol)["issuer_id"])
     return canonical, issues
@@ -610,6 +621,21 @@ def merge_versions(old, incoming, watermark):
     return result
 
 
+def _only_listings_added(current, output):
+    """Whether the companies table changed only by new market-only listings."""
+    before = dataset.read_table(current, "companies")
+    after = dataset.read_table(output, "companies")
+    added = after.loc[~after.symbol.isin(before.symbol)]
+    kept = after.loc[after.symbol.isin(before.symbol)]
+    return (
+        len(kept) == len(before)
+        and added.symbol.map(market_only).all()
+        and kept.sort_values("symbol")
+        .reset_index(drop=True)
+        .equals(before.sort_values("symbol").reset_index(drop=True))
+    )
+
+
 def build_update(root, bundle, content, market_fetch, *, output=None):
     import pandas as pd
 
@@ -659,6 +685,14 @@ def build_update(root, bundle, content, market_fetch, *, output=None):
     processing_started = time.monotonic()
     for symbol, task in targets["market"].items():
         print("UPDATE_BUILD: market " + symbol, flush=True)
+        listed = tables.selected("securities", symbol)
+        issuer_changed = (
+            symbol in COMPANIES
+            and not listed.empty
+            and listed.issuer_id.iloc[0] != company(symbol)["issuer_id"]
+        )
+        if issuer_changed and task["mode"] != "full":
+            raise ValueError("ISSUER_CHANGED_REQUIRES_FULL_REFRESH: " + symbol)
         scope = dict(through=task["through"]) if "through" in task else {}
         raw, receipt = market_fetch(symbol, task["start"], root, **scope)
         old = tables.selected("daily_bars", symbol)
@@ -674,7 +708,17 @@ def build_update(root, bundle, content, market_fetch, *, output=None):
         sources["market"][symbol] = receipt
         tables.replace("daily_bars", symbol, frame)
         coverage.setdefault(symbol, {})["market"] = market_coverage(frame)
-        if tables.selected("securities", symbol).empty:
+        if (
+            symbol in COMPANIES
+            and market_only(symbol)
+            and tables.selected("companies", symbol).empty
+        ):
+            # A share-class listing has no SEC loop pass to register it.
+            tables.add("companies", [company(symbol)])
+        if issuer_changed:
+            listed = listed.iloc[0:0]
+            tables.replace("securities", symbol, listed)
+        if listed.empty:
             spec = (
                 company(symbol)
                 if symbol in COMPANIES
@@ -710,10 +754,20 @@ def build_update(root, bundle, content, market_fetch, *, output=None):
             raise ValueError("Conflicting latest financials: " + symbol)
         for name, rows in (("fundamentals", canonical), ("financial_latest", latest)):
             tables.replace(name, symbol, pd.DataFrame(rows))
-        if tables.selected("companies", symbol).empty:
+        stored = tables.selected("companies", symbol)
+        if stored.empty:
             tables.add("companies", [company(symbol)])
             tables.add("field_applicability", applicability(symbol))
-        incoming = deepcopy(item["filings"])
+        elif stored.issuer_id.iloc[0] != company(symbol)["issuer_id"]:
+            # A reorganization into a new registrant rewrites the company's rows,
+            # which only an explicit full refresh may do.
+            if not plan["request"]["full_refresh"]:
+                raise ValueError("ISSUER_CHANGED_REQUIRES_FULL_REFRESH: " + symbol)
+            tables.replace("companies", symbol, pd.DataFrame([company(symbol)]))
+            tables.replace(
+                "field_applicability", symbol, pd.DataFrame(applicability(symbol))
+            )
+        incoming = deepcopy(store.all_filings(item))
         for row in incoming:
             row.update(symbol=symbol, issuer_id=company(symbol)["issuer_id"])
         old_filings = tables.selected("filings", symbol).to_dict("records")
@@ -806,6 +860,8 @@ def build_update(root, bundle, content, market_fetch, *, output=None):
             for name in financial_tables
             if manifest["files"].get(name) != current[1]["files"].get(name)
         )
+        if changed == ["companies"] and _only_listings_added(current[0], output):
+            changed = []
         if changed:
             raise ValueError("MARKET_ONLY_FINANCIAL_MUTATION: " + ", ".join(changed))
         prior_transition = {

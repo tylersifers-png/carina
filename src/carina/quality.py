@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from carina.registry import metrics_for
+from carina.registry import financial_symbols, metrics_for
 from carina import dataset
 from carina import settings as decisions
 
@@ -629,7 +629,7 @@ def assess(path, *, previous_path=None, acknowledged=None):
         dataset.read_table(path, "financial_latest"),
         dataset.read_table(path, "fundamentals"),
         dataset.read_table(path, "daily_bars"),
-        manifest["companies"],
+        financial_symbols(manifest["companies"]),
         previous=previous,
         acknowledged=acknowledged,
         data_digest=dataset_digest(manifest),
@@ -638,7 +638,7 @@ def assess(path, *, previous_path=None, acknowledged=None):
         # Rejected facts are fingerprinted against their raw values at build time.
         normalization_issues={
             s: coverage[s].get("financials", {}).get("excluded_facts", [])
-            for s in manifest["companies"]
+            for s in financial_symbols(manifest["companies"])
         },
     )
 

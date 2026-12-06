@@ -106,12 +106,34 @@ The decision files:
   `corporate_action_types`). A company without the flag is
   refreshed, as before; `false` keeps its history but stops extending its market
   series.
+  - `market_only: true` marks an extra share class of an issuer already held in
+    full (for example a second listed class). It must share its CIK with exactly
+    one full company row. It gets daily bars, a `securities` row and a
+    `companies` row under that issuer, but no SEC capture, financial rows or
+    financial checks of its own; `refresh sec` skips it.
+  - `predecessor_ciks: [CIK, ...]` lists registrants the issuer filed under before
+    a reorganization into a new registrant (`issuer_cik`). A full capture also
+    fetches each predecessor's submissions and companyfacts; their facts are
+    normalized against their own receipts and take the current issuer id.
+    Incremental SEC refreshes fetch only the current registrant. Changing a
+    company's `issuer_cik` stops every update for it with
+    `ISSUER_CHANGED_REQUIRES_FULL_REFRESH` until an explicit full refresh
+    (`collect --companies SYMBOL --no-add-companies --full-refresh`) rewrites its
+    rows.
 - `thresholds.json`: limits for the `financial` and `market` checks, and the
   `cross_source` tolerances (`close_relative`, `close_absolute`, `total_return`,
   `price_relative`, `volume_relative`, `dividend_relative`, `dividend_absolute`, and
   optionally `review_from`, the first session the market review flags).
 - `reviews.json`: `fact_quarantines`, `financial_acknowledgements`,
-  `market_acknowledgements` and `market_events`.
+  `market_acknowledgements`, `market_events` and `market_corrections`. A market
+  correction replaces one intraday field (`Open`, `High`, `Low` or `Volume`) of
+  one vendor bar that fails validation: `symbol`, `session_date`, `field`, the
+  exact `vendor_value`, the `corrected_value`, its `source`, `evidence_refs` and a
+  `rationale`. It applies only while the vendor still returns that value, is
+  ignored once the vendor returns the corrected value, and stops the capture
+  (`MARKET_CORRECTION_STALE`) on any other value. Close and Adj Close are never
+  corrected. Applied corrections are listed in the run's coverage
+  (`corrected_fields`).
 
 ```bash
 carina --data DIR --decisions DIR refresh market   # stops for review with exit status 2

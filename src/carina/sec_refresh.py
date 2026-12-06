@@ -24,6 +24,7 @@ import time
 
 from carina import common as sec
 from carina import dataset, refresh, settings, store, updates
+from carina.registry import financial_symbols
 
 SCHEMA = "company-sec-refresh-stage-1.0"
 STOPPED = refresh.STOPPED
@@ -141,9 +142,13 @@ def initialize(root, run_id, symbols=None):
     current = updates.read_current(root, files_only=True)
     if current is None:
         raise ValueError("An SEC refresh needs an existing verified staged dataset")
-    selected = list(symbols) if symbols else list(current[1]["companies"])
+    selected = (
+        list(symbols) if symbols else financial_symbols(current[1]["companies"])
+    )
     if not selected or set(selected) - set(current[1]["companies"]):
         raise ValueError("SEC refresh symbols must already be in the staged dataset")
+    if selected != financial_symbols(selected):
+        raise ValueError("Market-only listings have no SEC data to refresh")
     req = updates.request(
         selected,
         add_companies=False,
