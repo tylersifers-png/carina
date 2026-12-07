@@ -7,7 +7,7 @@ the decisions.
 
 ## Status
 
-Version 0.13.0 maintains seven datasets:
+Version 0.14.0 maintains eight datasets:
 
 - **company**: daily market bars from Yahoo Finance for selected companies and
   benchmarks, and selected SEC companyfacts;
@@ -27,7 +27,9 @@ Version 0.13.0 maintains seven datasets:
   comparing the other datasets and changes none of them; and
 - **share classes**: SEC cover-page share counts by share class, from each
   periodic filing's XBRL instance, for issuers whose company facts hold no
-  count because they report one per class.
+  count because they report one per class; and
+- **history**: closed daily price histories (for example of companies that no
+  longer trade), each stitched from source segments the caller decides.
 
 The [SEC source archive](docs/SEC_SOURCE_ARCHIVE.md) is independent of the
 curated company tables: it preserves complete responses for reproducible future
@@ -45,6 +47,21 @@ deletion occurs merely by installing this version.
 
 Version 0.3.0 adds a resumable SEC financial refresh intended for a machine
 that can reach `data.sec.gov`.
+
+Version 0.14.0 adds the history dataset (`carina history capture|build|verify`,
+`staged/history/`). A history is a security the company dataset does not hold, put
+together from segments: a source (`alpaca` or `yahoo`), the symbol it used and the
+sessions it supplies. The segments and any change to a source's events (an event booked
+as another kind, or refused) are the caller's decision, in `histories.json`; a history's
+id is an opaque key. Carina captures each segment's raw bars and corporate actions once,
+keeping every response, drops bars without trades, applies the event changes, stitches
+the segments (`stitching`: a split or dividend in a later segment adjusts the earlier
+ones) and stages the raw bars, each source's events, the merged events and the stitched
+returns. It raises `REVIEW` flags (`SEGMENT_BREAK`, `UNCONFIRMED_SPLIT`,
+`UNVALUED_DISTRIBUTION`, `SEGMENT_EMPTY`), which `history_acknowledgements` in
+`reviews.json` decides, bound to each flag's evidence; flags never stop a promotion.
+`build` rebuilds after a decision change without the network, and `verify` rebuilds
+from the held data to compare.
 
 Version 0.13.0 adds the share-class dataset (`carina share-classes capture|verify`,
 `staged/share-classes/`). SEC company facts keep only facts without dimensions, so an
@@ -108,8 +125,8 @@ Every command reads two directories, set by flags or environment variables:
 
 | Flag | Variable | Holds |
 | --- | --- | --- |
-| `--data` | `CARINA_DATA` | `staged/company/`, `staged/index/`, `staged/index-membership-evidence/`, `staged/macro/`, `staged/reference/alpaca/`, `staged/sec-source/`, `staged/share-classes/`, `runs/`, `receipts/` |
-| `--decisions` | `CARINA_DECISIONS` | `collection.json`, `thresholds.json`, `reviews.json` |
+| `--data` | `CARINA_DATA` | `staged/company/`, `staged/index/`, `staged/index-membership-evidence/`, `staged/macro/`, `staged/reference/alpaca/`, `staged/sec-source/`, `staged/share-classes/`, `staged/history/`, `runs/`, `receipts/` |
+| `--decisions` | `CARINA_DECISIONS` | `collection.json`, `thresholds.json`, `reviews.json`, and `histories.json` for `history` |
 
 The decision files:
 
@@ -141,9 +158,13 @@ The decision files:
 - `thresholds.json`: limits for the `financial` and `market` checks, and the
   `cross_source` tolerances (`close_relative`, `close_absolute`, `total_return`,
   `price_relative`, `volume_relative`, `dividend_relative`, `dividend_absolute`, and
-  optionally `review_from`, the first session the market review flags).
+  optionally `review_from`, the first session the market review flags), and the
+  `history` limits (`boundary_move`, the largest move from one segment's last close to
+  the next segment's first, and `split_move`, the adjusted move beyond which a split
+  the closes do not show is flagged).
 - `reviews.json`: `fact_quarantines`, `financial_acknowledgements`,
-  `market_acknowledgements`, `market_events` and `market_corrections`. A market
+  `market_acknowledgements`, `market_events`, `market_corrections` and
+  `history_acknowledgements` (`flag_id`, `evidence_sha256`, `rationale`). A market
   correction replaces one intraday field (`Open`, `High`, `Low` or `Volume`) of
   one vendor bar that fails validation: `symbol`, `session_date`, `field`, the
   exact `vendor_value`, the `corrected_value`, its `source`, `evidence_refs` and a
@@ -152,6 +173,13 @@ The decision files:
   (`MARKET_CORRECTION_STALE`) on any other value. Close and Adj Close are never
   corrected. Applied corrections are listed in the run's coverage
   (`corrected_fields`).
+- `histories.json` (schema `carina-histories-1.0`): a `capture` section
+  (`alpaca_feed`, `alpaca_action_types`, `action_lookahead_days`,
+  `spin_off_child_days`, `min_interval_seconds`) and `histories`, each with an `id`,
+  `segments` (`source`, `symbol`, `start`, `end`, not overlapping), optional
+  `event_changes` (`source`, `symbol`, `session_date`, `kind`, `action` `rebook` with
+  `to_kind`, or `refuse`; each must match exactly one event) and optional `cik`,
+  `name`, `evidence` and `decided`, which Carina keeps but does not use.
 
 ```bash
 carina --data DIR --decisions DIR refresh market   # stops for review with exit status 2
@@ -166,6 +194,9 @@ carina --data DIR --decisions DIR index-membership capture --run-id scan-ID
 carina --data DIR index-membership verify
 carina --data DIR --decisions DIR alpaca capture   # needs APCA_API_KEY_ID and APCA_API_SECRET_KEY
 carina --data DIR alpaca verify
+carina --data DIR --decisions DIR history capture   # fetches only segments not held; --refetch for all
+carina --data DIR --decisions DIR history build     # after a decision change; no network
+carina --data DIR history verify
 carina --data DIR --decisions DIR crosscheck alpaca --out FILE   # report only; exit 0 whatever it finds
 carina --data DIR --decisions DIR sec-source plan --run-id ID --issuer-plan PLAN.json
 carina --data DIR --decisions DIR sec-source capture --run-id ID
@@ -224,6 +255,7 @@ receipts.
 | `macro` | Macro series and their revisions |
 | `index` | Benchmark bars and their revisions, apart from the companies |
 | `alpaca` | A second provider's unadjusted daily bars and corporate actions, with revisions and raw responses, as reference evidence |
+| `history`, `stitching` | Closed price histories stitched from decided source segments, with review flags |
 | `export` | Parquet files or datasets as exact CSV with a schema file |
 | `settings` | The data and decisions directories, and the decision files |
 
