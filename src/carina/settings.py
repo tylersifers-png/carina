@@ -6,7 +6,7 @@ directories:
 - the data directory, which holds ``staged/`` (the datasets), ``runs/`` (work in
   progress, deleted once a run is promoted) and ``receipts/`` (one record per
   promotion); and
-- the decisions directory, which holds three JSON files:
+- the decisions directory, which holds these JSON files:
 
   ``collection.json``
       what to collect: companies, benchmarks and macro series.
@@ -15,6 +15,8 @@ directories:
   ``reviews.json``
       reviewed outcomes: fact quarantines, acknowledged flags and known market
       events.
+  ``histories.json``
+      the segments of each closed price history (only ``carina history`` reads it).
 
 Set them with ``configure`` (the command line does this from ``--data`` and
 ``--decisions``) or with the ``CARINA_DATA`` and ``CARINA_DECISIONS`` variables.
@@ -30,6 +32,7 @@ DECISION_FILES = {
     "collection.json": "carina-collection-1.0",
     "thresholds.json": "carina-thresholds-1.0",
     "reviews.json": "carina-reviews-1.0",
+    "histories.json": "carina-histories-1.0",
 }
 REVIEW_KINDS = (
     "fact_quarantines",
@@ -37,6 +40,7 @@ REVIEW_KINDS = (
     "market_acknowledgements",
     "market_events",
     "market_corrections",
+    "history_acknowledgements",
 )
 
 _paths: dict[str, Path] = {}
@@ -91,7 +95,7 @@ def collection() -> dict:
 
 
 def thresholds(kind: str) -> dict:
-    """The ``financial`` or ``market`` check limits, or the ``cross_source`` tolerances."""
+    """The ``financial``, ``market`` or ``history`` check limits, or the ``cross_source`` tolerances."""
     return dict(load("thresholds.json")[kind])
 
 

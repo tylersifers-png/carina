@@ -17,6 +17,8 @@ Commands:
     index refresh|verify|import-company
                             refresh the benchmark bars, a dataset apart from the companies
     alpaca capture|verify   capture Alpaca daily bars and corporate actions as a reference dataset
+    history capture|build|verify
+                            stitch closed daily price histories from decided source segments
     crosscheck alpaca --out FILE
                             report where the Yahoo bars and the Alpaca reference differ
     audit financial|market  audit a verified dataset
@@ -70,6 +72,12 @@ def _alpaca(argv):
     from carina import alpaca
 
     return alpaca.main(argv)
+
+
+def _history(argv):
+    from carina import history
+
+    return history.main(argv)
 
 
 def _share_classes(argv):
@@ -137,6 +145,7 @@ COMMANDS = {
     "macro": _macro,
     "index": _index,
     "alpaca": _alpaca,
+    "history": _history,
     "crosscheck": _crosscheck,
     "audit": _audit,
     "export": _export,
