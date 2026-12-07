@@ -108,9 +108,13 @@ def provider_symbol(symbol: str) -> str:
 
 
 def sessions(start: str, end: str) -> list[str]:
+    """NYSE sessions from ``start`` to ``end``, both included (one day is allowed)."""
     import exchange_calendars as xcals
 
-    return list(xcals.get_calendar("XNYS", start=start, end=end).sessions.strftime("%Y-%m-%d"))
+    # The calendar needs start before end, so ask for a day more and drop it.
+    after = (datetime.fromisoformat(end) + timedelta(days=1)).date().isoformat()
+    found = xcals.get_calendar("XNYS", start=start, end=after).sessions.strftime("%Y-%m-%d")
+    return [day for day in found if day <= end]
 
 
 def ready_session(now: datetime) -> str:

@@ -247,6 +247,35 @@ def test_an_unvalued_spin_off_is_left_out_and_flagged(tmp_path, keys):
     assert "distribution" not in set(pd.read_parquet(tmp_path / history.STAGED / history.EVENTS).kind)
 
 
+def test_a_one_session_segment_is_captured(tmp_path, keys):
+    one = seg("alpaca", "OLD", "2020-01-31", "2020-01-31")
+    write_decisions(tmp_path / "decisions", [dict(id="h1", segments=[seg("alpaca", "OLD", "2020-01-02", "2020-01-29"), one])])
+    history.capture(tmp_path, now=NOW, fetcher=Provider(), yahoo=Yahoo(b""), sleep=lambda s: None)
+    returns = pd.read_parquet(tmp_path / history.STAGED / history.RETURNS)
+    assert returns.session_date.max() == "2020-01-31" and "2020-01-30" not in set(returns.session_date)
+
+
+def test_a_yahoo_symbol_without_prices_is_flagged_and_retried(tmp_path, keys):
+    class Missing(Yahoo):
+        def __call__(self, symbol, start, end):
+            self.calls.append((symbol, start, end))
+            raise history.SourceMissing(f"Yahoo {symbol}: possibly delisted")
+
+    a, y = seg("alpaca", "OLD", "2020-01-02", "2020-01-31"), seg("yahoo", "NEW", "2020-02-03", "2020-02-07")
+    write_decisions(tmp_path / "decisions", [dict(id="h1", segments=[a, y])])
+    out = history.capture(tmp_path, now=NOW, fetcher=Provider(), yahoo=Missing(b""), sleep=lambda s: None)
+    manifest = out["manifest"]
+    assert list(manifest["failed"]) == [history.fetch_key(y)] and list(manifest["fetches"]) == [history.fetch_key(a)]
+    assert out["receipt"]["failed"] == [history.fetch_key(y)] and manifest["flags"]["rules"] == {"SEGMENT_EMPTY": 1}
+    history.verify(tmp_path)
+    assert history.build(tmp_path, now=NOW)["failed"] == manifest["failed"]  # no network: the failed segment stays failed
+    # The next capture asks again, and only for the failed segment.
+    yahoo = Yahoo(yahoo_csv(YAHOO_ROWS))
+    again = history.capture(tmp_path, now=NOW, fetcher=Provider(), yahoo=yahoo, sleep=lambda s: None)
+    assert yahoo.calls and again["receipt"]["fetches"] == [history.fetch_key(y)] and again["manifest"]["failed"] == {}
+    assert again["manifest"]["flags"]["rules"] == {"SEGMENT_BREAK": 1}
+
+
 def test_cli_verify(tmp_path, keys, capsys):
     write_decisions(tmp_path / "decisions", [dict(id="h1", segments=[seg("alpaca", "OLD", "2020-01-02", "2020-01-10")])])
     history.capture(tmp_path, now=NOW, fetcher=Provider(), yahoo=Yahoo(b""), sleep=lambda s: None)

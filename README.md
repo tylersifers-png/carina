@@ -7,7 +7,7 @@ the decisions.
 
 ## Status
 
-Version 0.14.0 maintains eight datasets:
+Version 0.14.1 maintains eight datasets:
 
 - **company**: daily market bars from Yahoo Finance for selected companies and
   benchmarks, and selected SEC companyfacts;
@@ -62,6 +62,13 @@ returns. It raises `REVIEW` flags (`SEGMENT_BREAK`, `UNCONFIRMED_SPLIT`,
 `reviews.json` decides, bound to each flag's evidence; flags never stop a promotion.
 `build` rebuilds after a decision change without the network, and `verify` rebuilds
 from the held data to compare.
+
+Version 0.14.1 fixes two history capture failures found on the first real run:
+- a one-session segment (and any one-day Alpaca window), which the exchange calendar
+  refused because its start was not before its end;
+- a Yahoo symbol with no prices no longer stops the capture. The segment is recorded
+  under `failed` in the manifest, stays empty (flagged `SEGMENT_EMPTY`) and is tried
+  again at the next capture.
 
 Version 0.13.0 adds the share-class dataset (`carina share-classes capture|verify`,
 `staged/share-classes/`). SEC company facts keep only facts without dimensions, so an
