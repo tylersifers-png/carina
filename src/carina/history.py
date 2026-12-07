@@ -53,6 +53,11 @@ Sources:
     so Carina multiplies back every later split in the response. Yahoo answers for
     whoever holds a symbol today, so use it only where that is the same security.
 
+A segment the source has no prices for (Yahoo no longer lists the symbol) does not stop a
+capture: it is recorded under ``failed`` in the manifest, stays empty (``SEGMENT_EMPTY``)
+and is asked for again at the next capture. Any other source error stops the capture and
+changes nothing.
+
 Commands:
 
     carina history capture [--refetch]   fetch segments not yet held, rebuild, promote
@@ -102,6 +107,10 @@ YahooHistory = Callable[[str, str, str], tuple[bytes, dict]]
 
 class HistoryError(ValueError):
     pass
+
+
+class SourceMissing(HistoryError):
+    """The source has no prices for a segment's symbol (Yahoo: a ticker no longer listed)."""
 
 
 # --- Decisions ----------------------------------------------------------------------
@@ -264,8 +273,13 @@ def yahoo_history(symbol: str, start: str, end: str) -> tuple[bytes, dict]:
     """The yfinance wrapper's CSV from ``start`` to ``end`` (exclusive), and the listing's metadata."""
     import yfinance as yf
 
+    from yfinance.exceptions import YFTickerMissingError
+
     ticker = yf.Ticker(symbol)
-    frame = ticker.history(start=start, end=end, raise_errors=True, **common.PARAMETERS)
+    try:
+        frame = ticker.history(start=start, end=end, raise_errors=True, **common.PARAMETERS)
+    except YFTickerMissingError as exc:  # also no prices in the range; rate limits and other errors still stop the capture
+        raise SourceMissing(f"Yahoo {symbol}: {exc}") from None
     meta = ticker.get_history_metadata()
     keep = {k: meta.get(k) for k in ("symbol", "currency", "longName", "shortName", "instrumentType", "exchangeName", "firstTradeDate")}
     return frame.to_csv().encode(), json.loads(json.dumps(keep, default=str))
@@ -306,7 +320,12 @@ def parse_yahoo(raw: bytes, segment: dict, key: str, capture_id: str) -> tuple[p
 def capture_yahoo(segment: dict, key: str, history: YahooHistory, capture_id: str, through: str, log: list) -> tuple[pd.DataFrame, pd.DataFrame]:
     exclusive = (date.fromisoformat(through) + timedelta(days=1)).isoformat()
     requested = common.now()
-    raw, meta = history(segment["symbol"], segment["start"], exclusive)
+    try:
+        raw, meta = history(segment["symbol"], segment["start"], exclusive)
+    except SourceMissing as exc:
+        log.append(dict(source="yahoo", symbol=segment["symbol"], start=segment["start"], end=exclusive, requested_at=requested,
+                        retrieved_at=common.now(), error=str(exc)[:300]))
+        raise
     log.append(dict(source="yahoo", symbol=segment["symbol"], start=segment["start"], end=exclusive, requested_at=requested,
                     retrieved_at=common.now(), metadata=meta, sha256=common.digest(raw), bytes=len(raw), body=raw.decode("utf-8", errors="replace")))
     if meta.get("currency") not in (None, "USD"):
@@ -438,7 +457,7 @@ def _summary(returns: pd.DataFrame, content: dict) -> dict:
 
 
 def write(root: Path, bars: pd.DataFrame, source_events: pd.DataFrame, content: dict, limits: dict, acknowledged: list,
-          *, captured: tuple[str, bytes, dict] | None, as_of: str, fetched: dict[str, str]) -> dict:
+          *, captured: tuple[str, bytes, dict] | None, as_of: str, fetched: dict[str, str], failed: dict[str, dict] | None = None) -> dict:
     """Rebuild, write a candidate beside the staged dataset (keeping earlier captures), then swap it in."""
     staged = root / STAGED
     built_returns, built_events, flags = build_tables(bars, source_events, content, limits, acknowledged)
@@ -480,6 +499,7 @@ def write(root: Path, bars: pd.DataFrame, source_events: pd.DataFrame, content: 
         flags=dict(open=sum(f["status"] == "OPEN" for f in flags), reviewed=sum(f["status"] == "REVIEWED" for f in flags),
                    rules={r: sum(f["rule"] == r for f in flags) for r in sorted({f["rule"] for f in flags})}),
         fetches=fetched,
+        failed=failed or {},
         captures=captures,
         files=dataset.inventory(new),
     )
@@ -491,7 +511,11 @@ def write(root: Path, bars: pd.DataFrame, source_events: pd.DataFrame, content: 
 
 def capture(root=None, *, now: datetime | None = None, refetch: bool = False, fetcher: alpaca.Fetcher | None = None,
             yahoo: YahooHistory | None = None, sleep=time.sleep) -> dict:
-    """Fetch the segments not yet held (all with ``refetch``), rebuild and promote; nothing changes on failure."""
+    """Fetch the segments not yet held (all with ``refetch``), rebuild and promote; nothing changes on failure.
+
+    A segment the source has no prices for is recorded under ``failed`` in the manifest, left empty (so it is
+    flagged ``SEGMENT_EMPTY``) and tried again at the next capture.
+    """
     root = Path(root or settings.data()).resolve()
     now = now or datetime.now(timezone.utc)
     content, limits, acknowledged = decisions(), thresholds(), settings.reviews("history_acknowledgements")
@@ -508,13 +532,17 @@ def capture(root=None, *, now: datetime | None = None, refetch: bool = False, fe
     through = common.last_completed(now)
     session = alpaca.Session(fetcher or alpaca.fetch, sleep)
     yahoo_log: list = []
-    new_bars, new_events = [], []
+    new_bars, new_events, failed = [], [], {}
     for key in todo:
         segment = wanted[key]
         if segment["source"] == "alpaca":
             b, e = capture_alpaca(segment, key, capture_config, session, capture_id, sleep)
         else:
-            b, e = capture_yahoo(segment, key, yahoo or yahoo_history, capture_id, through, yahoo_log)
+            try:
+                b, e = capture_yahoo(segment, key, yahoo or yahoo_history, capture_id, through, yahoo_log)
+            except SourceMissing as exc:
+                failed[key] = dict(capture_id=capture_id, error=str(exc)[:300])
+                continue
         new_bars.append(b)
         new_events.append(e)
     # Keep only the fetches the decisions still name; a refetched one is replaced.
@@ -523,18 +551,19 @@ def capture(root=None, *, now: datetime | None = None, refetch: bool = False, fe
     bars = pd.concat([keep_bars, *new_bars], ignore_index=True) if new_bars else keep_bars
     source_events = pd.concat([keep_events, *new_events], ignore_index=True) if new_events else keep_events
     fetched = {k: v for k, v in held.items() if k in wanted}
-    fetched.update({k: capture_id for k in todo})
+    fetched.update({k: capture_id for k in todo if k not in failed})
     captured = None
     if todo:
         entries = [dict(source="alpaca", **e) for e in session.log] + yahoo_log
         raw = b"".join(common.encoded(e) for e in entries)
         packed = gzip.compress(raw, mtime=0)
         receipt = dict(capture_id=capture_id, requested_at=entries[0]["requested_at"] if entries else common.now(), through=through,
-                       requests=len(entries), fetches=todo, file=f"{CAPTURES}/{capture_id}.jsonl.gz",
+                       requests=len(entries), fetches=[k for k in todo if k not in failed], failed=sorted(failed), file=f"{CAPTURES}/{capture_id}.jsonl.gz",
                        sha256=common.digest(packed), payload_sha256=common.digest(raw),
                        bars=int(sum(len(b) for b in new_bars)), events=int(sum(len(e) for e in new_events)))
         captured = (capture_id, packed, receipt)
-    manifest = write(root, bars, source_events, content, limits, acknowledged, captured=captured, as_of=now.date().isoformat(), fetched=fetched)
+    manifest = write(root, bars, source_events, content, limits, acknowledged, captured=captured, as_of=now.date().isoformat(),
+                     fetched=fetched, failed=failed)
     return dict(manifest=manifest, receipt=captured[2] if captured else None)
 
 
@@ -545,15 +574,16 @@ def build(root=None, *, now: datetime | None = None) -> dict:
     content, limits, acknowledged = decisions(), thresholds(), settings.reviews("history_acknowledgements")
     staged = root / STAGED
     dataset.recover(staged)
-    held = json.loads((staged / dataset.MANIFEST).read_bytes()).get("fetches", {}) if (staged / dataset.MANIFEST).exists() else {}
-    missing = sorted(set(fetches(content)) - set(held))
+    previous = json.loads((staged / dataset.MANIFEST).read_bytes()) if (staged / dataset.MANIFEST).exists() else {}
+    held, failed = previous.get("fetches", {}), previous.get("failed", {})
+    missing = sorted(set(fetches(content)) - set(held) - set(failed))
     if missing:
         raise HistoryError("Segments not captured yet (run carina history capture): " + ", ".join(missing))
     bars, source_events = read(root)
     wanted = fetches(content)
     fetched = {k: v for k, v in held.items() if k in wanted}
     return write(root, bars[bars.fetch.isin(wanted)], source_events[source_events.fetch.isin(wanted)], content, limits, acknowledged,
-                 captured=None, as_of=now.date().isoformat(), fetched=fetched)
+                 captured=None, as_of=now.date().isoformat(), fetched=fetched, failed={k: v for k, v in failed.items() if k in wanted})
 
 
 # --- Verify -------------------------------------------------------------------------
